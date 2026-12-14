@@ -72,6 +72,8 @@ magpie.plugin("library", (ctx) => {
   let removingSet = null; // a set whose Remove was clicked once
   const extras = {};     // agent → its own additions as typed, while not saved
   const projTexts = {};  // project dir → its own instructions as typed, while not saved
+  const projExtras = {}; // project dir → { agent → what it tells that agent alone, as typed }
+  const projExtraOpen = new Set(); // dir and agent: a box opened from its menu, still empty
   const open = new Set(); // agents whose instructions row is open
   let probe = null;      // skills found at a source: { source, candidates, pick:Set, agents:Set }
   let probing = false;
@@ -1276,12 +1278,14 @@ magpie.plugin("library", (ctx) => {
   }
   // the tab a problem is about; "" is one shown on every tab
   function problemTab(what) {
+    // a project's instructions, its agents' own included, are on Instructions
+    if (/^project:instructions(:|$)/.test(what)) return "instructions";
     return { instructions: "instructions", mcp: "mcp", skill: "skills", skills: "skills", project: "skills", hook: "hooks", hooks: "hooks", env: "env", subagent: "subagents", command: "commands", rule: "rules", plugin: "plugins" }[what.split(":")[0]] || "";
   }
   function problemWhat(what) {
     const [kind, ...rest] = what.split(":");
     const name = rest.join(":");
-    if (kind === "instructions") return t("Instructions");
+    if (kind === "instructions" || kind === "project" && rest[0] === "instructions") return kind === "project" && rest[1] ? t("Only for {agent}", { agent: extraName(rest[1]) }) : t("Instructions");
     if (kind === "mcp") return name ? t("MCP server {name}", { name }) : t("MCP servers");
     if (kind === "skill") return t("Skill {name}", { name });
     if (kind === "hook") return t("Hook {name}", { name });
@@ -3779,10 +3783,32 @@ magpie.plugin("library", (ctx) => {
     return out;
   }
   function unsavedProjects() {
-    return Object.entries(projTexts).filter(([dir, v]) => { const p = lib.projects.find((x) => x.dir === dir); return p && v !== (p.instr || ""); });
+    return Object.entries(projTexts).filter(([dir, v]) => { const p = (lib.projects || []).find((x) => x.dir === dir); return p && v !== (p.instr || ""); });
+  }
+  // An agent's own project instructions are kept by the file it reads:
+  // agy's are Antigravity 2.0's (project_instr_extra.go projectExtraKey).
+  const extraKey = (id) => (id === "agy" ? "antigravity" : id);
+  function unsavedProjExtras(p) {
+    const out = {};
+    for (const [k, v] of Object.entries(projExtras[p.dir] || {})) if (v !== (p.instrExtra?.[k] || "")) out[k] = v;
+    return out;
+  }
+  const extraName = (k) => shownAgents().filter((a) => a.projectInstrExtra && extraKey(a.id) === k).map((a) => a.name).join(", ") || nameOf(k);
+  const anyProjExtras = () => (lib.projects || []).some((p) => Object.keys(unsavedProjExtras(p)).length);
+  // what was sent for a project's agents comes out of what is typed, each
+  // only while it is still as sent: what was typed since stays a draft. A
+  // box emptied and saved goes, unless typed in again
+  function sentProjExtras(dir, ex) {
+    const typed = projExtras[dir];
+    for (const [k, v] of Object.entries(ex)) {
+      if (typed?.[k] === v) delete typed[k];
+      if (!typed || !Object.hasOwn(typed, k)) projExtraOpen.delete(dir + "\n" + k);
+    }
+    if (typed && !Object.keys(typed).length) delete projExtras[dir];
   }
   function dirty() {
     if (Object.keys(unsavedTexts()).length || unsavedProjects().length) return true;
+    if (anyProjExtras()) return true;
     return Object.entries(extras).some(([id, v]) => v !== (lib.instructions.agents.find((a) => a.agent === id)?.extra || ""));
   }
 
@@ -3794,28 +3820,51 @@ magpie.plugin("library", (ctx) => {
     for (const [id, v] of Object.entries(extras)) if (v !== (lib.instructions.agents.find((a) => a.agent === id)?.extra || "")) ex[id] = v;
     if (Object.keys(ex).length) c.extra = ex;
     const projs = unsavedProjects();
-    if (!Object.keys(c).length && !projs.length) return;
-    if (Object.keys(c).length && await change("instructions/save", c)) {
-      for (const k of Object.keys(texts)) delete texts[k];
-      for (const k of Object.keys(extras)) delete extras[k];
+    if (!Object.keys(c).length && !projs.length && !anyProjExtras()) return;
+    // each save goes on only from one that worked: a failed one keeps its
+    // drafts, and its error stays said instead of the next one's done
+    if (Object.keys(c).length) {
+      if (!await change("instructions/save", c)) return;
+      for (const [k, v] of Object.entries(tx)) if (texts[k] === v) delete texts[k];
+      for (const [k, v] of Object.entries(ex)) if (extras[k] === v) delete extras[k];
       render();
     }
     // a project's own: its first text goes to the agents the shared
     // instructions are on for, as a project's first skill does
-    const sent = new Set();
+    const sent = new Set(), tried = new Set();
     for (const [dir, v] of projs) {
-      const p = lib.projects.find((x) => x.dir === dir);
+      const p = (lib.projects || []).find((x) => x.dir === dir);
       if (!p) continue;
       // the projects sharing a text are saved by the first of them
-      if (sent.has(dir)) { delete projTexts[dir]; render(); continue; }
-      for (const d of p.instrWith || []) if (projTexts[d] === v) sent.add(d);
+      if (sent.has(dir)) { if (projTexts[dir] === v) delete projTexts[dir]; render(); continue; }
       const body = { dir, instr: v };
+      const ex = unsavedProjExtras(p);
+      if (Object.keys(ex).length) body.extra = ex;
       let agents = p.instrAgents || [];
       if (!agents.length && v.trim()) agents = body.agents = projectInstrDefaults();
       const done = !v.trim() ? t("{name}'s instructions are taken out of its files", { name: p.name })
         : agents.length ? t("{name}'s instructions are in its files for {agents}", { name: p.name, agents: agents.map(nameOf).join(", ") })
         : t("{name}'s instructions are saved — pick the agents that read them", { name: p.name });
-      if (await change("projects/instructions", body, done)) { delete projTexts[dir]; render(); }
+      if (!await change("projects/instructions", body, done)) return;
+      // saved: those sharing the text, typed the same there, have it too
+      for (const d of p.instrWith || []) if (projTexts[d] === v) sent.add(d);
+      if (projTexts[dir] === v) delete projTexts[dir];
+      if (body.extra) { tried.add(dir); sentProjExtras(dir, body.extra); }
+      render();
+    }
+    // what a project tells one agent alone, its text unchanged
+    for (const dir of Object.keys(projExtras)) {
+      const p = (lib.projects || []).find((x) => x.dir === dir);
+      if (!p || tried.has(dir)) continue;
+      const ex = unsavedProjExtras(p), ids = Object.keys(ex);
+      if (!ids.length) continue;
+      const agents = ids.map(extraName).join(", ");
+      const done = Object.values(ex).some((v) => v.trim())
+        ? t("{name}'s instructions for {agents} alone are saved", { name: p.name, agents })
+        : t("{name} tells {agents} nothing of its own now", { name: p.name, agents });
+      if (!await change("projects/instructions", { dir, extra: ex }, done)) return;
+      sentProjExtras(dir, ex);
+      render();
     }
   }
   async function discard(force = false) {
@@ -3824,6 +3873,8 @@ magpie.plugin("library", (ctx) => {
     for (const k of Object.keys(texts)) delete texts[k];
     for (const k of Object.keys(extras)) delete extras[k];
     for (const k of Object.keys(projTexts)) delete projTexts[k];
+    for (const k of Object.keys(projExtras)) delete projExtras[k];
+    projExtraOpen.clear();
     render();
   }
 
@@ -10350,12 +10401,17 @@ magpie.plugin("library", (ctx) => {
     const pills = el("div", "lib-tags");
     if (!isOpen && ins) {
       const first = (projTexts[p.dir] ?? p.instr ?? "").split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "") || "";
-      if (!first) pills.append(tag(t("No instructions yet"), "lib-unchecked"));
-      else {
+      // what it tells one agent alone (#9665) is said beside the text,
+      // as typed when not saved yet
+      const draft = projExtras[p.dir] || {};
+      const own = [...new Set([...Object.keys(p.instrExtra || {}), ...Object.keys(draft)])]
+        .filter((k) => ((Object.hasOwn(draft, k) ? draft[k] : p.instrExtra?.[k]) || "").trim()).sort();
+      if (first) {
         pills.append(tag(first.length > 40 ? first.slice(0, 39) + "…" : first, "lib-dot"));
         if (!(p.instrAgents || []).length) pills.append(tag(t("For no agent"), "lib-unchecked"));
-        if (projTexts[p.dir] !== undefined && projTexts[p.dir] !== (p.instr || "")) pills.append(tag(t("Not saved yet"), "warn"));
-      }
+      } else if (!own.length) pills.append(tag(t("No instructions yet"), "lib-unchecked"));
+      if (own.length) pills.append(tag(t("+ for {agents} alone", { agents: own.map(extraName).join(", ") }), ""));
+      if (first && projTexts[p.dir] !== undefined && projTexts[p.dir] !== (p.instr || "") || Object.keys(unsavedProjExtras(p)).length) pills.append(tag(t("Not saved yet"), "warn"));
     } else if (!isOpen) {
       for (const n of names.slice(0, 4)) pills.append(tag(n, "lib-dot"));
       if (names.length > 4) pills.append(tag("+" + (names.length - 4), ""));
@@ -10915,14 +10971,62 @@ magpie.plugin("library", (ctx) => {
     w.append(el("div", "sub", files.join(", ")));
     row.append(w, agentChips(all, on, projectChange("projects/instructions", p.dir, "", say), { via }));
     det.append(row);
+    projectInstrExtras(p, det);
     det.onclick = (e) => e.stopPropagation();
     card.append(det);
     const share = projectInstrShare(p);
     if (share) card.append(share);
     card.append(el("p", "lib-aside lib-projfoot", t("Written between two marker lines in the file each agent reads in the project — the rest of the file stays yours. A file magpie makes is kept out of git, its .gitignore untouched.")));
+    if (det.querySelector(".lib-projextra")) card.append(el("p", "lib-aside lib-projfoot", t("An agent's own text is a file of magpie's by itself. Changed there, it is yours from then on and magpie leaves it.")));
     const skip = shownAgents().filter((a) => a.instructions && !a.projectInstructions);
     if (skip.length) card.append(el("p", "lib-aside lib-projfoot", t("{agents} reads no project instructions file magpie knows of.", { agents: skip.map((a) => a.name).join(", ") })));
     return card;
+  }
+
+  // What the project tells one agent alone (#9665), in a file of magpie's
+  // that only that agent reads in the project: a box for each agent that
+  // has some, or was picked from the menu, saved with the page's Save.
+  function projectInstrExtras(p, det) {
+    const files = new Map(); // key → the file its agents read
+    for (const a of shownAgents()) if (a.projectInstrExtra) files.set(extraKey(a.id), a.projectInstrExtra);
+    const typed = projExtras[p.dir] || {};
+    // a box stays while it has a saved text, a draft (an emptied one too,
+    // until it is saved) or was opened from the menu: one for an agent no
+    // longer here doesn't go from under the hand emptying it
+    const has = (k) => (p.instrExtra?.[k] || "") !== "" || Object.hasOwn(typed, k) || projExtraOpen.has(p.dir + "\n" + k);
+    const keys = [...new Set([...files.keys(), ...Object.keys(p.instrExtra || {}), ...Object.keys(typed)])].sort();
+    if (!keys.length) return;
+    for (const k of keys.filter(has)) {
+      const name = extraName(k);
+      const box = el("div", "lib-projextra");
+      box.dataset.agent = k;
+      box.append(el("label", "lib-lab", files.get(k) ? t("Only for {agent}, in {file}", { agent: name, file: files.get(k) }) : t("Only for {agent}", { agent: name })));
+      const why = p.problems?.["instructions:" + k];
+      if (why) box.append(el("div", "lib-err", why));
+      const ta = el("textarea", "lib-text small");
+      ta.dataset.lib = "projextra:" + p.dir + ":" + k;
+      ta.spellcheck = false;
+      ta.value = typed[k] ?? p.instrExtra?.[k] ?? "";
+      ta.placeholder = t("Anything only {agent} should be told", { agent: name });
+      ta.oninput = () => { (projExtras[p.dir] ||= {})[k] = ta.value; renderSaveBars(); };
+      ta.onkeydown = (e) => { e.stopPropagation(); if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); saveInstructions(); } };
+      autosize(ta, 64);
+      box.append(ta);
+      det.append(box);
+    }
+    const rest = keys.filter((k) => files.has(k) && !has(k));
+    if (!rest.length) return;
+    const bar = el("div", "lib-projopts lib-projextra-add");
+    const b = menuButton(t("Only for one agent"), "lib-projpick", () => {
+      openProtoMenu(b, rest.map((k) => ({ v: k, name: extraName(k), literalName: true, note: files.get(k) })), "", (k) => {
+        projExtraOpen.add(p.dir + "\n" + k);
+        render();
+        document.querySelector(`textarea[data-lib="projextra:${CSS.escape(p.dir)}:${k}"]`)?.focus({ preventScroll: true });
+      }, "Instructions for one agent alone", "", "left");
+    });
+    b.setAttribute("aria-expanded", "false");
+    bar.append(b);
+    det.append(bar);
   }
 
   // One text for several projects (yue_chen_0218 on X): the menu picks the
@@ -10961,7 +11065,7 @@ magpie.plugin("library", (ctx) => {
     ed.append(say);
     // #514: skills or servers given to a project once are often to stay
     // there; magpie can forget the project and leave them as they are
-    const has = p.placed?.length || p.instrFiles?.length || Object.values(p.wrote || {}).some((x) => x.length);
+    const has = p.placed?.length || p.instrFiles?.length || p.instrExtraFiles?.length || Object.values(p.wrote || {}).some((x) => x.length);
     const keep = el("input");
     keep.type = "checkbox";
     const tell = () => {
@@ -10981,7 +11085,14 @@ magpie.plugin("library", (ctx) => {
     const bar = el("div", "bar");
     const go = button(t("Remove"), "primary danger-fill", async () => {
       const body = keep.checked ? { dir: p.dir, keep: true } : { dir: p.dir };
-      if (await change("projects/remove", body, t(keep.checked ? "{name} removed, its skills and servers kept" : "{name} removed", { name: p.name }))) { openProjects.delete(p.dir); closeLibModal(true); }
+      if (await change("projects/remove", body, t(keep.checked ? "{name} removed, its skills and servers kept" : "{name} removed", { name: p.name }))) {
+        openProjects.delete(p.dir);
+        // what was typed for it, not saved, goes with it
+        delete projTexts[p.dir];
+        delete projExtras[p.dir];
+        for (const k of projExtraOpen) if (k.startsWith(p.dir + "\n")) projExtraOpen.delete(k);
+        closeLibModal(true);
+      }
     });
     bar.append(el("span", "grow"), button(t("Cancel"), "", closeLibModal), go);
     ed.append(bar);

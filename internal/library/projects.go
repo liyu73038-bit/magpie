@@ -3,6 +3,7 @@ package library
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -87,6 +88,12 @@ type Project struct {
 	// a change to one's reaches them all; each keeps its own InstrAgents
 	// and files. "" shares with none (project_instructions.go)
 	InstrWith string `json:"instrWith,omitempty"`
+	// InstrExtra are, by agent, instructions the project gives that agent
+	// alone, InstrExtraFiles the files magpie wrote them in, each whole
+	// and by its hash (project_instr_extra.go). Kept apart from Instr and
+	// InstrFiles, so a magpie from before neither reads nor touches them
+	InstrExtra      map[string]string `json:"instrExtra,omitempty"`
+	InstrExtraFiles []InstrFile       `json:"instrExtraFiles,omitempty"`
 	// Plugins are the library's plugins the project has, and for which
 	// agents: each part goes to those of them that take it in a project,
 	// beside the project's own (project_plugins.go). HookRecs are, by
@@ -207,7 +214,7 @@ func (l *Library) syncProjects(res *Result) {
 func (l *Library) syncProject(p *Project, res *Result) {
 	l.pruneSkillsOff(p)
 	if fi, err := os.Stat(p.Dir); err != nil || !fi.IsDir() {
-		if len(p.Skills) > 0 || len(p.Servers) > 0 || len(p.Subagents) > 0 || len(p.Plugins) > 0 || len(p.Hooks) > 0 || len(p.ClaudePlugins) > 0 || len(p.Pi) > 0 || len(p.ServersOff) > 0 || len(p.SkillsOff) > 0 || p.Instr != "" && len(p.InstrAgents) > 0 || p.holds() {
+		if len(p.Skills) > 0 || len(p.Servers) > 0 || len(p.Subagents) > 0 || len(p.Plugins) > 0 || len(p.Hooks) > 0 || len(p.ClaudePlugins) > 0 || len(p.Pi) > 0 || len(p.ServersOff) > 0 || len(p.SkillsOff) > 0 || p.Instr != "" && len(p.InstrAgents) > 0 || len(p.InstrExtra) > 0 || p.holds() {
 			res.Problems = append(res.Problems, Problem{Agent: p.Dir, What: "project:", Error: "the folder is gone"})
 		}
 		return
@@ -307,6 +314,7 @@ func (l *Library) syncFolder(p *Project, res *Result, hubs map[string]*Server) {
 	l.syncSkillsOff(p, fail)
 	l.syncProjectSubagents(p, func(what string, err error) { fail(what, err) })
 	l.syncProjectInstr(p, fail)
+	l.syncProjectInstrExtra(p, fail)
 	l.syncProjectHooks(p, fail)
 	l.syncProjectClaudePlugins(p, fail)
 	l.syncProjectPi(p, fail)
@@ -624,6 +632,7 @@ func RemoveProject(dir string, keep bool) (*Result, error) {
 			return nil
 		}
 		p.Skills, p.Servers, p.ServersOff, p.SkillsOff, p.Subagents, p.InstrAgents, p.Plugins, p.ClaudePlugins, p.Hooks, p.Pi = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		p.InstrExtra = nil
 		l.syncProject(p, &Result{})
 		if !p.holds() && p.Claude == nil && !slices.ContainsFunc(p.Trees, (*Project).holds) {
 			l.Projects = slices.DeleteFunc(l.Projects, func(x *Project) bool { return x == p })
@@ -735,6 +744,10 @@ type ProjectView struct {
 	InstrFiles  []string `json:"instrFiles"`
 	// InstrWith are the other projects that share its instructions
 	InstrWith []string `json:"instrWith"`
+	// InstrExtra are, by agent, the project's instructions for that agent
+	// alone, InstrExtraFiles the project's files magpie wrote them in
+	InstrExtra      map[string]string `json:"instrExtra,omitempty"`
+	InstrExtraFiles []string          `json:"instrExtraFiles,omitempty"`
 	// Plugins are the library's plugins the project has, for the agents
 	// named
 	Plugins map[string][]string `json:"plugins"`
@@ -797,6 +810,12 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 		v.Instr, v.InstrAgents, v.InstrFiles = p.Instr, append([]string{}, p.InstrAgents...), []string{}
 		for _, f := range p.InstrFiles {
 			v.InstrFiles = append(v.InstrFiles, f.Path)
+		}
+		if len(p.InstrExtra) > 0 {
+			v.InstrExtra = maps.Clone(p.InstrExtra)
+		}
+		for _, f := range p.InstrExtraFiles {
+			v.InstrExtraFiles = append(v.InstrExtraFiles, f.Path)
 		}
 		v.InstrWith = []string{}
 		for _, q := range l.instrSharing(p) {

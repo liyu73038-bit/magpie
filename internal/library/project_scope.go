@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/yetone/magpie/internal/claudelock"
 	"github.com/yetone/magpie/internal/edit"
@@ -484,7 +486,8 @@ func (p *Project) dropMadeFile(rel string) {
 // repository the project's set, as its own project magpie keeps records
 // of (Project.Trees), and takes it back out of a folder that is no longer
 // one of them. A worktree gone from disk takes its records with it:
-// nothing of magpie's is left there to take back. Claude Code keeps a
+// nothing of magpie's is left there to take back. One that can't be looked
+// at keeps them, said so. Claude Code keeps a
 // worktree's project under the main worktree's record (claudeRoot), so
 // that one serves them all. A project kept to its own checkout (MainOnly)
 // has no worktree that follows it: each is taken back out.
@@ -501,6 +504,8 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 		}
 		t.Copy, t.Skills, t.Servers, t.ServersOff, t.SkillsOff, t.Subagents = p.Copy, p.Skills, p.Servers, p.ServersOff, p.SkillsOff, p.Subagents
 		t.Instr, t.InstrAgents, t.Plugins, t.ClaudePlugins, t.Hooks, t.Pi = p.Instr, p.InstrAgents, p.Plugins, p.ClaudePlugins, p.Hooks, p.Pi
+		// each worktree keeps its own records of the files (InstrExtraFiles)
+		t.InstrExtra = p.InstrExtra
 		t.piFromOld = p.piFromOld
 		l.syncFolder(t, res, hubs)
 		trees = append(trees, t)
@@ -509,13 +514,21 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 		if slices.ContainsFunc(trees, func(x *Project) bool { return x.Dir == t.Dir }) {
 			continue
 		}
-		if fi, err := os.Stat(t.Dir); err != nil || !fi.IsDir() {
+		switch fi, err := statTree(t.Dir); {
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR), err == nil && !fi.IsDir():
+			continue // gone: nothing of magpie's is left there
+		case err != nil:
+			// can't be told (no access, a drive away): its records stay
+			// until it can, as a failed read is unknown
+			res.Problems = append(res.Problems, Problem{Agent: t.Dir, What: "project:", Error: "the worktree can't be read: " + err.Error()})
+			trees = append(trees, t)
 			continue
 		}
 		// no longer one of the repository's worktrees, or no longer the
 		// project's: what magpie put there comes out
 		t.Skills, t.Servers, t.ServersOff, t.SkillsOff, t.Subagents = nil, nil, nil, nil, nil
 		t.Instr, t.InstrAgents, t.Plugins, t.ClaudePlugins, t.Hooks, t.Pi = "", nil, nil, nil, nil, nil
+		t.InstrExtra = nil
 		l.syncFolder(t, res, nil)
 		if t.holds() {
 			trees = append(trees, t)
@@ -526,6 +539,10 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 	}
 	p.Trees = trees
 }
+
+// statTree looks at a worktree's folder; swapped in tests for one that
+// can't be looked at.
+var statTree = os.Stat
 
 func (p *Project) tree(dir string) *Project {
 	for _, t := range p.Trees {
@@ -538,7 +555,7 @@ func (p *Project) tree(dir string) *Project {
 
 // holds says whether magpie has anything of its own in the folder still.
 func (p *Project) holds() bool {
-	return len(p.Placed) > 0 || len(p.Wrote) > 0 || len(p.CodexOff) > 0 || len(p.Overrides) > 0 || len(p.MadeFiles) > 0 || len(p.AgentFiles) > 0 || len(p.InstrFiles) > 0 || len(p.HookRecs) > 0 || len(p.ClaudeWrote) > 0 || len(p.PiRecs) > 0
+	return len(p.Placed) > 0 || len(p.Wrote) > 0 || len(p.CodexOff) > 0 || len(p.Overrides) > 0 || len(p.MadeFiles) > 0 || len(p.AgentFiles) > 0 || len(p.InstrFiles) > 0 || len(p.InstrExtraFiles) > 0 || len(p.HookRecs) > 0 || len(p.ClaudeWrote) > 0 || len(p.PiRecs) > 0
 }
 
 // ignored are the files and folders of the project magpie put there, which
@@ -551,6 +568,12 @@ func (p *Project) ignored() []string {
 	// a file magpie made for the project's instructions; one of the
 	// user's, in git or not, stays as git has it
 	for _, f := range p.InstrFiles {
+		if f.Made {
+			out = append(out, f.Path)
+		}
+	}
+	// an agent's own file (project_instr_extra.go)
+	for _, f := range p.InstrExtraFiles {
 		if f.Made {
 			out = append(out, f.Path)
 		}
@@ -582,7 +605,7 @@ func (l *Library) treesChanged() bool {
 		if p.MainOnly {
 			continue
 		}
-		if len(p.Skills)+len(p.Servers)+len(p.ServersOff)+len(p.SkillsOff)+len(p.Subagents)+len(p.InstrAgents)+len(p.Plugins)+len(p.Hooks)+len(p.ClaudePlugins)+len(p.Pi) == 0 && len(p.Trees) == 0 {
+		if len(p.Skills)+len(p.Servers)+len(p.ServersOff)+len(p.SkillsOff)+len(p.Subagents)+len(p.InstrAgents)+len(p.InstrExtra)+len(p.Plugins)+len(p.Hooks)+len(p.ClaudePlugins)+len(p.Pi) == 0 && len(p.Trees) == 0 {
 			continue
 		}
 		dirs := p.treeDirs()

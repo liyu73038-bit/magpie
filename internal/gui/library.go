@@ -1603,8 +1603,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.ProjectMainOnly(in.Dir, in.On)
 		case "projects/instructions":
 			// the text, the agents (sent as [] for none), the projects
-			// sharing the text (with), or any of them
-			c := library.ProjectInstr{Text: in.Instr, With: in.With}
+			// sharing the text (with), each agent's own (extra, the
+			// field instructions/save sends an agent's additions in), or
+			// any of them
+			c := library.ProjectInstr{Text: in.Instr, With: in.With, Extra: in.InstructionsChange.Extra}
 			if in.Agents != nil {
 				c.Agents = &in.Agents
 			}

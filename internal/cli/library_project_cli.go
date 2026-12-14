@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -57,6 +59,13 @@ const libraryProjectUsage = `magpie library project [--json]      the projects (
   magpie library project instructions <dir> agents <a,b…|none>   the agents whose project file they're written into
   magpie library project instructions <dir> with <dir…|none>   the other projects that share them: each takes the
                                      text, and a change to it reaches them all; one left out keeps it as its own
+  magpie library project instructions <dir> extra <agent> [--json]   what the project tells that agent alone
+  magpie library project instructions <dir> extra <agent> <text…>|--file <f>|-|none   set it ("" or none takes it
+                                     out; a text with a word starting with - goes after --), in a file of
+                                     magpie's the agent alone reads in the project:
+                                     .claude/rules/magpie.md (Claude Code), .agents/rules/magpie.md (Antigravity),
+                                     .kiro/steering/magpie.md (Kiro CLI), .cursor/rules/magpie.mdc (Cursor),
+                                     .clinerules/magpie.md (Cline); the text and its agents stay as they are
   magpie library project export <dir> [file]   what the project has, and the hooks, subagents and sources that
                                      takes, as JSON (to the file, or printed): no key, sign-in or other project
   magpie library project apply <file|-> <dir>   give a folder (made a project) what an export has: added to what
@@ -489,10 +498,21 @@ func quoteArg(s string) string {
 // projectInstrCmd is magpie library project instructions …: the project's
 // own instructions, as the Instructions page's project card sets them.
 func projectInstrCmd(rest []string, usage func() error) error {
-	asJSON := slices.Contains(rest, "--json")
-	rest = slices.DeleteFunc(slices.Clone(rest), func(a string) bool { return a == "--json" })
+	// --json, before a "--" that ends the options, asks for JSON, and only
+	// a form that changes nothing takes it: one that writes never has it
+	// taken out of its words and then goes on to write
+	end := slices.Index(rest, "--")
+	if end < 0 {
+		end = len(rest)
+	}
+	head := slices.DeleteFunc(slices.Clone(rest[:end]), func(a string) bool { return a == "--json" })
+	asJSON := len(head) < end
+	rest = append(head, rest[end:]...)
 	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
 		return usage()
+	}
+	if asJSON && len(rest) != 1 && (len(rest) != 3 || rest[1] != "extra") {
+		return errors.New("--json goes only with what shows the instructions (instructions <dir> --json, instructions <dir> extra <agent> --json): nothing was changed")
 	}
 	dir, err := projectDir(rest[0])
 	if err != nil {
@@ -503,25 +523,12 @@ func projectInstrCmd(rest []string, usage func() error) error {
 	}
 	var c library.ProjectInstr
 	switch rest[1] {
+	case "extra":
+		return projectExtraCmd(dir, rest[2:], asJSON, usage)
 	case "text":
-		var text string
-		switch args := rest[2:]; {
-		case len(args) == 1 && args[0] == "-":
-			b, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				return err
-			}
-			text = string(b)
-		case len(args) == 2 && args[0] == "--file":
-			b, err := os.ReadFile(args[1])
-			if err != nil {
-				return err
-			}
-			text = string(b)
-		case len(args) > 0 && !strings.HasPrefix(args[0], "-"):
-			text = strings.Join(args, " ")
-		default:
-			return usage()
+		text, err := projectTextArg(rest[2:], false, usage)
+		if err != nil {
+			return err
 		}
 		c.Text = &text
 		// the first text a project gets goes to the agents the shared
@@ -580,6 +587,10 @@ func projectInstrCmd(rest []string, usage func() error) error {
 		return fmt.Errorf("%s: %s", dir, why)
 	}
 	if p.Instr == "" || len(p.InstrAgents) == 0 {
+		if len(p.InstrExtra) > 0 {
+			fmt.Println(green.Render("✓"), dir, "has no shared instructions in its files now", muted.Render("· its agents' own stay: "+strings.Join(slices.Sorted(maps.Keys(p.InstrExtra)), ", ")))
+			return nil
+		}
 		fmt.Println(green.Render("✓"), dir, "has no instructions of its own in its files now")
 		return nil
 	}
@@ -602,10 +613,16 @@ func showProjectInstr(dir string, asJSON bool) error {
 	if asJSON {
 		e := json.NewEncoder(os.Stdout)
 		e.SetIndent("", "  ")
-		return e.Encode(map[string]any{"dir": p.Dir, "text": p.Instr, "agents": p.InstrAgents, "files": p.InstrFiles, "with": p.InstrWith})
+		return e.Encode(map[string]any{"dir": p.Dir, "text": p.Instr, "agents": p.InstrAgents, "files": p.InstrFiles, "with": p.InstrWith,
+			"extra": orNoExtra(p.InstrExtra), "extraFiles": orNoneList(p.InstrExtraFiles)})
+	}
+	if p.Instr == "" && len(p.InstrExtra) == 0 {
+		fmt.Println(muted.Render("No instructions of its own · magpie library project instructions " + quoteArg(dir) + " text <text…>"))
+		return nil
 	}
 	if p.Instr == "" {
-		fmt.Println(muted.Render("No instructions of its own · magpie library project instructions " + quoteArg(dir) + " text <text…>"))
+		fmt.Println(muted.Render("No shared text · magpie library project instructions " + quoteArg(dir) + " text <text…>"))
+		showProjectExtra(p)
 		return nil
 	}
 	if len(p.InstrAgents) == 0 {
@@ -620,7 +637,160 @@ func showProjectInstr(dir string, asJSON bool) error {
 		fmt.Println(amber.Render("!"), why)
 	}
 	fmt.Println(p.Instr)
+	showProjectExtra(p)
 	return nil
+}
+
+// showProjectExtra prints what the project tells each agent alone, under
+// the file it is in.
+func showProjectExtra(p *library.ProjectView) {
+	for _, id := range slices.Sorted(maps.Keys(p.InstrExtra)) {
+		fmt.Println()
+		fmt.Println(bold.Render(id+" alone"), muted.Render(library.ProjectExtraFile(id)))
+		if why := p.Problems["instructions:"+id]; why != "" {
+			fmt.Println(amber.Render("!"), why)
+		}
+		fmt.Println(p.InstrExtra[id])
+	}
+}
+
+func orNoExtra(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func orNoneList(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
+}
+
+// projectExtraAgent is the key an agent's own project instructions are
+// kept under, by its id or name; one that reads no file of its own in a
+// project is refused, saying which file it reads.
+func projectExtraAgent(a string) (string, error) {
+	id := strings.ToLower(a)
+	if library.ProjectExtraFile(id) == "" && library.ProjectInstrFile(id) == "" {
+		if t, err := library.Takes(a, "skills"); err == nil {
+			id = t
+		}
+	}
+	if id == "agy" {
+		id = "antigravity"
+	}
+	if library.ProjectExtraFile(id) != "" {
+		return id, nil
+	}
+	if f := library.ProjectInstrFile(id); f != "" {
+		return "", fmt.Errorf("%s reads a project's instructions from its %s alone, which other agents read too: magpie can't give it instructions of its own there (it gives them to %s)", a, f, strings.Join(library.ProjectExtraAgents(), ", "))
+	}
+	return "", fmt.Errorf("magpie knows of no file %s reads a project's instructions from", a)
+}
+
+// projectExtraCmd is magpie library project instructions <dir> extra
+// <agent> …: what the project tells one agent alone, shown, set or
+// taken out.
+func projectExtraCmd(dir string, args []string, asJSON bool, usage func() error) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return usage()
+	}
+	id, err := projectExtraAgent(args[0])
+	if err != nil {
+		return err
+	}
+	rel := library.ProjectExtraFile(id)
+	if len(args) == 1 {
+		v, err := library.Read(nil)
+		if err != nil {
+			return err
+		}
+		p := projectView(v, dir)
+		if p == nil {
+			return fmt.Errorf("%s isn't a project", dir)
+		}
+		if asJSON {
+			e := json.NewEncoder(os.Stdout)
+			e.SetIndent("", "  ")
+			return e.Encode(map[string]any{"dir": p.Dir, "agent": id, "file": rel, "text": p.InstrExtra[id]})
+		}
+		if p.InstrExtra[id] == "" {
+			fmt.Println(muted.Render("Nothing for " + id + " alone · magpie library project instructions " + quoteArg(dir) + " extra " + id + " <text…>"))
+			return nil
+		}
+		fmt.Println(bold.Render(id+" alone"), muted.Render(rel))
+		if why := p.Problems["instructions:"+id]; why != "" {
+			fmt.Println(amber.Render("!"), why)
+		}
+		fmt.Println(p.InstrExtra[id])
+		return nil
+	}
+	text, err := projectTextArg(args[1:], true, usage)
+	if err != nil {
+		return err
+	}
+	res, err := library.ProjectInstructions(dir, library.ProjectInstr{Extra: map[string]*string{id: &text}})
+	if err != nil {
+		return err
+	}
+	v, err := library.Read(res.Problems)
+	if err != nil {
+		return err
+	}
+	p := projectView(v, dir)
+	if p == nil {
+		return fmt.Errorf("%s isn't a project", dir)
+	}
+	if why := p.Problems["instructions:"+id]; why != "" {
+		return fmt.Errorf("%s: %s", dir, why)
+	}
+	if p.InstrExtra[id] == "" {
+		fmt.Println(green.Render("✓"), dir, "tells "+id+" nothing of its own now")
+		return nil
+	}
+	fmt.Println(green.Render("✓"), dir, "→", id, "alone", muted.Render(rel))
+	return nil
+}
+
+// projectTextArg reads the text argument(s) of project instructions text
+// and extra: a plain phrase, -- followed by a non-empty phrase (so a word
+// starting with - isn't mistaken for a switch), --file <f>, - (stdin), ""
+// or (when allowNone) none. Bare "--" and unknown switches are refused so
+// nothing is written or cleared by mistake.
+func projectTextArg(rest []string, allowNone bool, usage func() error) (string, error) {
+	if len(rest) == 0 {
+		return "", usage()
+	}
+	dash := func(a string) bool { return strings.HasPrefix(a, "-") }
+	switch {
+	case rest[0] == "--":
+		if len(rest) == 1 {
+			return "", errors.New("give the text after -- (or use \"\" or none to take it out): nothing was changed")
+		}
+		return strings.Join(rest[1:], " "), nil
+	case len(rest) == 1 && rest[0] == "-":
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	case len(rest) == 2 && rest[0] == "--file":
+		b, err := os.ReadFile(rest[1])
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	case len(rest) == 1 && (rest[0] == "" || allowNone && rest[0] == "none"):
+		return "", nil
+	case slices.ContainsFunc(rest, func(a string) bool { return a == "--help" || a == "-h" }):
+		return "", usage()
+	case slices.ContainsFunc(rest, dash):
+		return "", fmt.Errorf("%s isn't an option here: a text with a word starting with - goes after --, or in --file <f> or - (standard input); nothing was changed", rest[slices.IndexFunc(rest, dash)])
+	default:
+		return strings.Join(rest, " "), nil
+	}
 }
 
 // projectInstrAgents is a comma list of agents (none for no agent), each

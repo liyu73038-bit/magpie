@@ -379,6 +379,7 @@ func load() (*Library, error) {
 	l.stampRemote()    // a remote agent recorded before RemoteSeen, seen now (remote_agents.go)
 	for _, p := range l.Projects {
 		l.pruneSkillsOff(p) // a project's off of a skill no longer on for that agent (project_scope.go, #8592)
+		p.extraKeysIn()     // an agent's own instructions kept under agy (project_instr_extra.go)
 	}
 	noteRouterName(l) // the router's skill's name, for the Sessions page (skill_router.go)
 	return l, nil

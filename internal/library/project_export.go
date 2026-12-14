@@ -47,6 +47,7 @@ type ProjectExport struct {
 	SkillsOff     map[string][]string `json:"skillsOff,omitempty"`
 	Instr         string              `json:"instr,omitempty"`
 	InstrAgents   []string            `json:"instrAgents,omitempty"`
+	InstrExtra    map[string]string   `json:"instrExtra,omitempty"`
 	Need          ExportNeeds         `json:"need"`
 }
 
@@ -102,7 +103,7 @@ func ExportProject(dir string) (*ProjectExport, error) {
 		Subagents: maps.Clone(p.Subagents), Hooks: maps.Clone(p.Hooks),
 		Plugins: maps.Clone(p.Plugins), ClaudePlugins: slices.Clone(p.ClaudePlugins),
 		Pi: maps.Clone(p.Pi), ServersOff: maps.Clone(p.ServersOff), SkillsOff: maps.Clone(p.SkillsOff),
-		Instr: p.Instr, InstrAgents: slices.Clone(p.InstrAgents),
+		Instr: p.Instr, InstrAgents: slices.Clone(p.InstrAgents), InstrExtra: maps.Clone(p.InstrExtra),
 	}
 	for _, n := range slices.Sorted(maps.Keys(p.Skills)) {
 		if e.Need.Skills == nil {
@@ -328,6 +329,38 @@ func ApplyProject(dir string, e *ProjectExport) (*ProjectApplied, error) {
 	if e.Instr != "" && p.Instr == "" {
 		text, agents := e.Instr, slices.Clone(e.InstrAgents)
 		res, err := ProjectInstructions(dir, ProjectInstr{Text: &text, Agents: &agents})
+		add(res, err, "instructions")
+	}
+	// each agent's own, apart from the text: one the folder has already
+	// stays its own, and an agent this magpie gives none is named. Each is
+	// judged by itself, so one that can't be taken (too long, or given
+	// two texts under its two names) is named and the rest still are
+	extra := map[string]*string{}
+	from, clash := map[string]string{}, map[string]bool{}
+	for _, id := range slices.Sorted(maps.Keys(e.InstrExtra)) {
+		k, v := projectExtraKey(id), cleanExtra(e.InstrExtra[id])
+		switch {
+		case ProjectExtraFile(k) == "":
+			out.Missing = append(out.Missing, "instructions for "+id+": magpie gives it no project file of its own")
+		case v == "" || clash[k]:
+		case len(v) > maxRuleBody:
+			out.Missing = append(out.Missing, fmt.Sprintf("instructions for %s: an agent's own instructions are at most %d bytes", id, maxRuleBody))
+		case extra[k] != nil && *extra[k] != v:
+			out.Missing = append(out.Missing, fmt.Sprintf("instructions for %s: %s and %s read one file in a project, and the export gives them two texts: neither is taken", k, from[k], id))
+			delete(extra, k)
+			clash[k] = true
+		case extra[k] != nil:
+		default:
+			extra[k], from[k] = &v, id
+		}
+	}
+	for k := range extra {
+		if p.InstrExtra[k] != "" {
+			delete(extra, k) // the folder's own stays
+		}
+	}
+	if len(extra) > 0 {
+		res, err := ProjectInstructions(dir, ProjectInstr{Extra: extra})
 		add(res, err, "instructions")
 	}
 	return out, nil

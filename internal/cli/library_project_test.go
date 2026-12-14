@@ -280,6 +280,127 @@ func TestLibraryProjectInstructionsCmd(t *testing.T) {
 	}
 }
 
+// magpie library project instructions <dir> extra <agent> … (#9665): what
+// a project tells one agent alone, in a file of magpie's only that agent
+// reads there, set, shown and taken out from a terminal. It leaves the
+// shared text and its agents as they are; an agent with no such file, a
+// switch or --help is refused, and nothing is written.
+func TestLibraryProjectInstructionsExtraCmd(t *testing.T) {
+	proj := projectSandbox(t)
+	must := func(args ...string) string {
+		t.Helper()
+		out, err := projectOut(t, args...)
+		if err != nil {
+			t.Fatalf("library project %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	file := filepath.Join(proj, ".claude", "rules", "magpie.md")
+	must("add", ".")
+	for _, args := range [][]string{
+		{"instructions", ".", "extra", "codex", "Codex only."},
+		{"instructions", ".", "extra", "claude", "--unknown"},
+		{"instructions", ".", "extra", "claude", "--help"},
+		{"instructions", ".", "extra", "claude", "Run", "--help"},
+		{"instructions", ".", "extra", "claude", "Run", "--unknown"},
+		{"instructions", ".", "extra", "claude", "Run", "-x", "tests."},
+		{"instructions", ".", "extra", "--help"},
+		// --json is for a question only: never taken out of a write's words
+		{"instructions", ".", "extra", "claude", "none", "--json"},
+		{"instructions", ".", "extra", "claude", "--json", "New"},
+		{"instructions", ".", "--json", "extra", "claude", "New"},
+		{"instructions", ".", "extra", "claude", "--"},
+		{"instructions", ".", "text", "--"},
+		{"instructions", ".", "text", "Run", "--force"},
+		{"instructions", ".", "text", "New", "--json"},
+	} {
+		if out, err := projectOut(t, args...); err == nil {
+			t.Errorf("%v was taken:\n%s", args, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("something was written: %v", err)
+	}
+	if out, err := projectOut(t, "instructions", ".", "extra", "codex", "x"); err == nil || !strings.Contains(err.Error(), "AGENTS.md") {
+		t.Errorf("codex's refusal doesn't say why: %v\n%s", err, out)
+	}
+
+	must("instructions", ".", "extra", "claude", "Use", "the", "Opus", "rules.")
+	if b, err := os.ReadFile(file); err != nil || string(b) != "Use the Opus rules.\n" {
+		t.Errorf("%s = %q, %v", file, b, err)
+	}
+	// a write with --json, bare --, or a switch it doesn't know changes nothing
+	for _, args := range [][]string{
+		{"instructions", ".", "extra", "claude", "none", "--json"},
+		{"instructions", ".", "extra", "claude", "Other", "--unknown"},
+		{"instructions", ".", "extra", "claude", "--"},
+	} {
+		if out, err := projectOut(t, args...); err == nil {
+			t.Errorf("%v was taken:\n%s", args, out)
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "Use the Opus rules.\n" {
+			t.Errorf("after %v: %s = %q, %v", args, file, b, err)
+		}
+	}
+	// after --, a word starting with - is the text's, --json too
+	must("instructions", ".", "extra", "claude", "--", "Run", "-x", "--json")
+	if b, err := os.ReadFile(file); err != nil || string(b) != "Run -x --json\n" {
+		t.Errorf("after --: %s = %q, %v", file, b, err)
+	}
+	must("instructions", ".", "extra", "claude", "Use", "the", "Opus", "rules.")
+	if _, err := os.Stat(filepath.Join(proj, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Errorf("the shared AGENTS.md was written: %v", err)
+	}
+	// shown, with nothing of the shared text there: not "No instructions"
+	if out := must("instructions", "."); strings.Contains(out, "No instructions") || !strings.Contains(out, "Use the Opus rules.") {
+		t.Errorf("show:\n%s", out)
+	}
+	if out := must("instructions", ".", "extra", "claude"); !strings.Contains(out, "Use the Opus rules.") || !strings.Contains(out, ".claude/rules/magpie.md") {
+		t.Errorf("show claude:\n%s", out)
+	}
+	var one struct {
+		File string `json:"file"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(must("instructions", ".", "extra", "claude", "--json")), &one); err != nil || one.Text != "Use the Opus rules." || one.File != ".claude/rules/magpie.md" {
+		t.Errorf("--json: %+v %v", one, err)
+	}
+	var all struct {
+		Agents []string          `json:"agents"`
+		Extra  map[string]string `json:"extra"`
+		Files  []string          `json:"extraFiles"`
+	}
+	if err := json.Unmarshal([]byte(must("instructions", ".", "--json")), &all); err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Agents) != 0 || all.Extra["claude"] != "Use the Opus rules." || strings.Join(all.Files, ",") != ".claude/rules/magpie.md" {
+		t.Errorf("--json: %+v", all)
+	}
+	// a shared text set and cleared leaves the agent's own, and says so
+	must("instructions", ".", "text", "Shared.")
+	if out := must("instructions", ".", "text", ""); !strings.Contains(out, "its agents' own stay") {
+		t.Errorf("clearing the text:\n%s", out)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("clearing the text took claude's own: %v", err)
+	}
+	// agy is Antigravity's other name, by file
+	if err := os.WriteFile(filepath.Join(proj, "agy.md"), []byte("From a file.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must("instructions", ".", "extra", "agy", "--file", "agy.md")
+	if b, _ := os.ReadFile(filepath.Join(proj, ".agents", "rules", "magpie.md")); string(b) != "---\ntrigger: always_on\n---\n\nFrom a file.\n" {
+		t.Errorf("antigravity's = %q", b)
+	}
+	must("instructions", ".", "extra", "claude", "none")
+	must("instructions", ".", "extra", "antigravity", "")
+	for _, d := range []string{".claude", ".agents"} {
+		if _, err := os.Stat(filepath.Join(proj, d)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", d, err)
+		}
+	}
+}
+
 // magpie library project instructions <dir> with … (yue_chen_0218 on X):
 // another project takes the text and follows a change to it, and none
 // leaves it the text as its own.

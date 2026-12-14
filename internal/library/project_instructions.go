@@ -151,7 +151,9 @@ type InstrFile struct {
 // syncProjectInstr writes the project's instructions into the file of
 // each agent picked for them, and takes them out of a file no longer
 // wanted. A part the user edited in the file is left alone until the
-// project's text changes; one taken out of the file is written again.
+// project's text changes; one taken out of the file is written again. A
+// file that is, links followed, one an agent's own instructions are in
+// (project_instr_extra.go, synced after this) is left as it is, said so.
 func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)) {
 	text := markersOut(strings.TrimSpace(strings.ReplaceAll(p.Instr, "\r\n", "\n")))
 	wanted := map[string]bool{}
@@ -168,6 +170,7 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 		rec[f.Path] = f
 	}
 	var globals map[string]bool // the agents' user-wide files, found once
+	extra := p.extraFiles()
 	var kept []InstrFile
 	// what's no longer wanted: magpie's part out, and a file it made away
 	// once nothing of the user's is in it
@@ -178,6 +181,11 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 		abs := filepath.Join(p.Dir, filepath.FromSlash(f.Path))
 		if err := p.inside(abs); err != nil {
 			fail("instructions", err)
+			kept = append(kept, f)
+			continue
+		}
+		if why := p.sharedClash(abs, extra); why != "" {
+			fail("instructions", errors.New(why))
 			kept = append(kept, f)
 			continue
 		}
@@ -219,6 +227,13 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 		}
 		if err := p.inside(abs); err != nil {
 			fail("instructions", err)
+			if had {
+				kept = append(kept, r)
+			}
+			continue
+		}
+		if why := p.sharedClash(abs, extra); why != "" {
+			fail("instructions", errors.New(why))
 			if had {
 				kept = append(kept, r)
 			}
@@ -309,6 +324,11 @@ type ProjectInstr struct {
 	// picked takes the text, and the agents too when it has none; one
 	// no longer picked keeps the text as its own
 	With *[]string
+	// Extra are, by agent, instructions for that agent alone, written
+	// into its own file in the project (project_instr_extra.go): nil, or
+	// an agent not in it, leaves its own as they are, "" takes them out.
+	// Neither the text nor the agents above change with them
+	Extra map[string]*string
 }
 
 // instrSharing are the other projects that share p's text.
@@ -412,6 +432,25 @@ func ProjectInstructions(dir string, c ProjectInstr) (*Result, error) {
 		}
 		if c.Text != nil {
 			p.Instr = strings.TrimSpace(strings.ReplaceAll(*c.Text, "\r\n", "\n"))
+		}
+		if c.Extra != nil {
+			next, err := extraChange(c.Extra)
+			if err != nil {
+				return err
+			}
+			for k, text := range next {
+				if text == "" {
+					delete(p.InstrExtra, k)
+					continue
+				}
+				if p.InstrExtra == nil {
+					p.InstrExtra = map[string]string{}
+				}
+				p.InstrExtra[k] = text
+			}
+			if len(p.InstrExtra) == 0 {
+				p.InstrExtra = nil
+			}
 		}
 		if c.With != nil {
 			if err := l.shareInstr(p, *c.With); err != nil {
