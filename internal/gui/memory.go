@@ -3,6 +3,7 @@ package gui
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/yetone/magpie/internal/library"
@@ -57,22 +58,39 @@ func readMemory() (*memoryView, error) {
 
 // memoryChanged publishes the user's change to the agents' instructions
 // and answers with the tab as it is now. A publish that fails is the
-// change kept and not yet given out, said beside it.
-func memoryChanged(rw http.ResponseWriter) {
-	_, perr := library.PublishMemory(false)
+// change kept and not yet given out, said beside it. What a write left
+// undone (a project file kept from the memories, one edited by hand, a
+// folder away) is in problems, with those of the writes before it
+// (earlier), and logged.
+func memoryChanged(rw http.ResponseWriter, earlier ...*library.Result) {
+	res, perr := library.PublishMemory(false)
+	var problems []library.Problem
+	for _, r := range append(earlier, res) {
+		if r != nil {
+			problems = append(problems, r.Problems...)
+		}
+	}
+	for _, p := range problems {
+		log.Printf("memory: %s %s: %s", p.Agent, p.What, p.Error)
+	}
 	v, err := readMemory()
 	if err != nil {
 		fail(rw, err)
 		return
 	}
+	problem := ""
 	if perr != nil {
-		writeJSON(rw, struct {
-			*memoryView
-			Problem string `json:"problem"`
-		}{v, perr.Error()})
+		problem = perr.Error()
+	}
+	if problem == "" && len(problems) == 0 {
+		writeJSON(rw, v)
 		return
 	}
-	writeJSON(rw, v)
+	writeJSON(rw, struct {
+		*memoryView
+		Problem  string            `json:"problem,omitempty"`
+		Problems []library.Problem `json:"problems,omitempty"`
+	}{v, problem, problems})
 }
 
 func memoryRoutes(mux *http.ServeMux) {
@@ -223,18 +241,23 @@ func memoryRoutes(mux *http.ServeMux) {
 		}
 		// whether the summary gives each memory's why (#7780): set, and
 		// the agents' instructions written again, before the switch
+		var done []*library.Result
 		if in.OmitWhy != nil {
-			if _, err := library.SetMemoryDigestOmitWhy(*in.OmitWhy); err != nil {
+			res, err := library.SetMemoryDigestOmitWhy(*in.OmitWhy)
+			if err != nil {
 				fail(rw, err)
 				return
 			}
+			done = append(done, res)
 		}
 		if in.On != nil {
-			if _, err := library.SetMemoryInInstructions(*in.On); err != nil {
+			res, err := library.SetMemoryInInstructions(*in.On)
+			if err != nil {
 				fail(rw, err)
 				return
 			}
+			done = append(done, res)
 		}
-		memoryChanged(rw)
+		memoryChanged(rw, done...)
 	})
 }

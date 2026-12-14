@@ -350,17 +350,22 @@ func syncPublishedMemory() (*Result, error) {
 		return nil, err
 	}
 	res := &Result{Changed: []string{}, Problems: []Problem{}}
-	if len(l.Instructions.Agents) == 0 || l.Instructions.NoMemory {
+	if l.Instructions.NoMemory {
 		return res, nil
 	}
+	if l.kept == nil {
+		l.kept = newBackups() // the projects' files are kept aside in it too
+	}
 	b := l.kept
-	if b == nil {
-		b = newBackups()
+	// the agents' user-wide files, when any is ticked; the projects' own
+	// files have the projects' memories whether or not one is
+	if len(l.Instructions.Agents) > 0 {
+		all := Targets()
+		for _, t := range all {
+			l.syncInstructions(t, all, b, res, true)
+		}
 	}
-	all := Targets()
-	for _, t := range all {
-		l.syncInstructions(t, all, b, res, true)
-	}
+	l.syncProjectsMemory(res)
 	res.Backup = b.dir
 	if b.dir != "" {
 		pruneBackups()
@@ -589,7 +594,16 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		a.Instructions, a.InstrHash = want != "", hash(want)
 		return
 	}
-	if auto && want == "" && ok && l.instructionsLost() {
+	// a part that is memory's digest alone (nothing before its heading),
+	// as magpie last wrote it (its hash on record, unedited), with agents
+	// still ticked, is no lost library: an upgrade moved the projects'
+	// memories out of it and left nothing for this agent, so it goes like
+	// any take-back. A part that held shared instructions before "## Memory"
+	// does not match and stays protected.
+	upgraded := a.InstrHash != "" && ok && hash(have) == a.InstrHash &&
+		strings.HasPrefix(strings.TrimSpace(have), "## Memory\n\nWhat is known from earlier conversations with the user.") &&
+		len(l.Instructions.Agents) > 0
+	if auto && want == "" && ok && l.instructionsLost() && !upgraded {
 		// An apply with nothing to give takes no part out (#5709): the
 		// library's text itself gone, or no agent ticked, reads empty to
 		// every agent at once, as an upgrade that lost them does (the
@@ -921,14 +935,17 @@ func changeInstructions(f func(l *Library) error) (*Result, error) {
 		return nil, err
 	}
 	res := &Result{Changed: []string{}, Problems: []Problem{}}
-	b := l.kept
-	if b == nil {
-		b = newBackups()
+	if l.kept == nil {
+		l.kept = newBackups() // the projects' files are kept aside in it too
 	}
+	b := l.kept
 	all := Targets()
 	for _, t := range all {
 		l.syncInstructions(t, all, b, res, false)
 	}
+	// memory switched on or off for the instructions reaches the
+	// projects' files too
+	l.syncProjectsMemory(res)
 	res.Backup = b.dir
 	if b.dir != "" {
 		pruneBackups()

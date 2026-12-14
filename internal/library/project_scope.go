@@ -496,12 +496,24 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 	var trees []*Project
 	for _, d := range dirs {
 		t := p.tree(d)
+		if !oneRepository(p.Dir, d) {
+			// listed as a worktree (a record left in .git/worktrees), but
+			// the folder is another repository's now, or can't be told:
+			// nothing of the project is written there, and its records
+			// stay as they were
+			res.Problems = append(res.Problems, Problem{Agent: d, What: "project:", Error: "listed as a worktree of the project's repository, but the folder isn't one of its worktrees now: nothing of the project was written there"})
+			if t != nil {
+				trees = append(trees, t)
+			}
+			continue
+		}
 		if t == nil {
 			t = &Project{Dir: d}
 		}
 		t.Copy, t.Skills, t.Servers, t.ServersOff, t.SkillsOff, t.Subagents = p.Copy, p.Skills, p.Servers, p.ServersOff, p.SkillsOff, p.Subagents
 		t.Instr, t.InstrAgents, t.Plugins, t.ClaudePlugins, t.Hooks, t.Pi = p.Instr, p.InstrAgents, p.Plugins, p.ClaudePlugins, p.Hooks, p.Pi
 		t.piFromOld = p.piFromOld
+		t.memDir = p.Dir
 		l.syncFolder(t, res, hubs)
 		trees = append(trees, t)
 	}

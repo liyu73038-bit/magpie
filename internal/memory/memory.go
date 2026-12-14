@@ -174,6 +174,8 @@ type file struct {
 	DigestFor   map[string]map[string]string `json:"digestFor,omitempty"`
 	DigestNoWhy bool                         `json:"digestNoWhy,omitempty"`
 	Published   time.Time                    `json:"published,omitzero"`
+	// DigestVersion is how the digests were published (digestVersion)
+	DigestVersion int `json:"digestVersion,omitempty"`
 	// Dismissed are the texts (norm) of memories distilled from
 	// conversations that the user deleted or archived, the last
 	// maxDismissed: never proposed again

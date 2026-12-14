@@ -113,7 +113,10 @@ type Project struct {
 	// (project_shapes.go)
 	reshaped  bool
 	piFromOld map[string]bool
-	piStrays  bool
+	// memDir is, for a worktree's folder (syncTrees), the project's own:
+	// the project its memories are kept for (projectMemory)
+	memDir   string
+	piStrays bool
 }
 
 // projectSkillsDirs is where, in a project, each agent reads skills of its

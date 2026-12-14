@@ -192,8 +192,11 @@ project 1500, agent 1000, the whole 8000), so global memories stopped at
 4000 however little the projects took, and a project with more to say
 stopped at 1500. Now the room moves between the parts, and the budget
 (`roomFor`) is what the agent's parts could take together before (a
-global part and one project's 5500), at most `allBudget` (8000), so no
+global part and the agent's own 5000), at most `allBudget` (8000), so no
 one's instructions grow on upgrade (`TestDigestFitsTheWholeBudget`).
+Projects' memories are no part of it: each project's are fitted on their
+own, to `projectBudget` (4000), and go into the project's own
+instructions file, not into any agent's user-wide one (below).
 
 - Value order (`ranked`): pinned first, then kind (`kindRank`: who the
   user is and how they want things before what happened), then how
@@ -211,17 +214,24 @@ one's instructions grow on upgrade (`TestDigestFitsTheWholeBudget`).
   room; every other agent gets `digest`. `digestOf` still holds a digest
   published before the upgrade to 8000 part by part, so no one's
   instructions grow on upgrade before the next publish.
-- `digestOf` includes a project's published part on this computer when
-  any recorded root is a directory here. It omits the part only when all
-  roots are known to be missing or not directories. Missing project
-  metadata, no recorded roots, or a stat error other than not-exist mean
-  unknown and keep the part (`TestDigestProjectsHere`). This check also
-  applies to previously published digests on each read, so a directory
-  appearing or disappearing needs no republish. Publishing still fits
-  every scope against the full budget. Filtering keeps the stored digest
-  intact and all memories and project roots available to sync
-  (`TestDigestStoredProjectsHere`,
-  `TestPublishKeepsRemoteProjectBudget`).
+- A project's memories (`project:<key>`) go into no agent's digest
+  (`gives`, `digestOf`): `publish` fits each project's part on its own,
+  to `projectBudget`, and keeps it in `digest` under its scope, a project
+  synced from another computer included (`TestPublishKeepsRemoteProjectBudget`,
+  `TestProjectDigestOwnBudget`). `ProjectDigest(dir)` gives the part of
+  the project `dir` is in (`ProjectOf`), under a `## Project Memory`
+  head that names no tool or vendor (`TestProjectDigestHeadNamesNoOne`),
+  "" when it has none and an error when memory can't be read
+  (`TestProjectDigestUnreadable`). On Windows a project keyed by its
+  folder is found whatever the case of its drive and folders
+  (`TestProjectDigestDriveCase`). The [Library](library.md) writes it
+  into the project's own instructions file. A digest published before
+  this, with a project's part in `digestFor`, is read without it
+  (`TestDigestProjectsHere`, `TestOldMetaProjectPartsLeaveGlobal`), and
+  `PublishDue` publishes again at once to take it out
+  (`staleProjectParts`). A project's part changes only when published,
+  as an agent's does (`TestProjectDigestChangesOnlyWhenPublished`), and
+  follows "Include reasons in summary" (`TestProjectDigestOmitWhy`).
 - Reinforcement ([reinforce.go](../../internal/memory/reinforce.go), after
   claude-mem's reinforcement dates): a search returning a memory
   (`touch`), the same text saved again, a second conversation confirming
@@ -267,10 +277,15 @@ the prompt cache built on them — change mid-session only then
   (`PublishMemory(true)` → `memory.PublishDue`, which writes nothing while
   memory has never held anything).
 
-`Library.memoryDigest` adds the agent's digest (global, its own, and each
-project's under the folders it was seen in) to the instructions of the
-agents ticked under Instructions, unless `Instructions.NoMemory`
-(`TestMemoryDigestInInstructions`). The Memory tab's switch sets it.
+`Library.memoryDigest` adds the agent's digest (global and its own) to
+the instructions of the agents ticked under Instructions, unless
+`Instructions.NoMemory` (`TestMemoryDigestInInstructions`). The Memory
+tab's switch sets it. A project's memories go into magpie's part of the
+project's own instructions file instead, after the project's text, for
+the agents its instructions are for (`projectMemory`,
+[project_memory.go](../../internal/library/project_memory.go),
+`TestProjectMemoryInProjectFile`), and follow the same switch
+(`TestProjectMemoryFollowsNoMemory`).
 
 A memory's why goes into its item as `(why: …)`, and counts against the
 budget, unless the user turns "Include reasons in summary" off under the

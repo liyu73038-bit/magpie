@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 // What agents save reaches the digest when it is published, never at the
@@ -47,7 +46,9 @@ func TestDigestPartsAndBudget(t *testing.T) {
 	at := fresh(t)
 	root := t.TempDir()
 	old := allBudget
-	allBudget = 230 + utf8.RuneCountInString(root) - len("/w/magpie") // include the real root's heading
+	// the global part with both long ones and the pinned one, and codex's
+	// own, come to 210: the older long one (63) is over
+	allBudget = 180
 	t.Cleanup(func() { allBudget = old })
 
 	save(t, strings.Repeat("a", 60), Fact, Global)
@@ -71,16 +72,24 @@ func TestDigestPartsAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := Digest("codex")
-	for _, want := range []string{"pinned one", strings.Repeat("b", 60), "Only for you:\n" + "Rules:\n- only codex sees this", "When working in " + root + ":\nRules:\n- tests run on mote"} {
+	for _, want := range []string{"pinned one", strings.Repeat("b", 60), "Only for you:\n" + "Rules:\n- only codex sees this"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("digest lacks %q:\n%s", want, d)
 		}
 	}
-	// over budget: the older of the two long ones is left out, whole
-	for _, not := range []string{strings.Repeat("a", 60), "archived one"} {
+	// over budget: the older of the two long ones is left out, whole; the
+	// project's memory goes into the project's own file, not here
+	for _, not := range []string{strings.Repeat("a", 60), "archived one", "tests run on mote", "When working in"} {
 		if strings.Contains(d, not) {
 			t.Errorf("digest has %q:\n%s", not, d)
 		}
+	}
+	f, err := view()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Digest[ScopeOf(p)]; got != "Rules:\n- tests run on mote" {
+		t.Errorf("the project's own part is %q", got)
 	}
 	if other, _ := Digest("claude"); strings.Contains(other, "only codex") {
 		t.Errorf("another agent got codex's own:\n%s", other)

@@ -94,10 +94,10 @@ func (r *Result) fail(agent, what string, err error) {
 func (l *Library) sync() *Result {
 	res := &Result{Changed: []string{}, Problems: []Problem{}}
 	l.olds = nil // each folder is read for old copies again (skills_old.go)
-	b := l.kept
-	if b == nil {
-		b = newBackups()
+	if l.kept == nil {
+		l.kept = newBackups() // the projects' files are kept aside in it too
 	}
+	b := l.kept
 	all := Targets()
 	for _, step := range syncSteps(all, l.held(all), b, res) {
 		step(l)
@@ -116,10 +116,10 @@ func (l *Library) sync() *Result {
 // the change left as they were.
 func (l *Library) syncMCPOnly() *Result {
 	res := &Result{Changed: []string{}, Problems: []Problem{}, mcpOnly: true}
-	b := l.kept
-	if b == nil {
-		b = newBackups()
+	if l.kept == nil {
+		l.kept = newBackups() // the projects' files are kept aside in it too
 	}
+	b := l.kept
 	all := Targets()
 	l.twinsWhole(all)
 	for _, t := range all {

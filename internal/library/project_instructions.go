@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -134,24 +135,71 @@ func projectInstrRenames(agents []string) map[string]string {
 
 // InstrFile is a project file magpie wrote the project's instructions
 // into: the hash of the part as written, and whether magpie made the file.
+// InstrHash is the hash of the project's text the part was written from,
+// its memories left out: an edit of the user's in the part stays while
+// only the memories change ("" in a record written before: Hash then).
 type InstrFile struct {
-	Path string `json:"path"`
-	Hash string `json:"hash"`
-	Made bool   `json:"made,omitempty"`
+	Path      string `json:"path"`
+	Hash      string `json:"hash"`
+	InstrHash string `json:"instrHash,omitempty"`
+	Made      bool   `json:"made,omitempty"`
+}
+
+// sameText reports whether the part was written from the project's text
+// whose hash is ih: a record from before InstrHash holds the text alone.
+func (r InstrFile) sameText(ih string) bool {
+	if r.InstrHash != "" {
+		return r.InstrHash == ih
+	}
+	return r.Hash == ih
 }
 
 // syncProjectInstr writes the project's instructions into the file of
 // each agent picked for them, and takes them out of a file no longer
 // wanted. A part the user edited in the file is left alone until the
 // project's text changes; one taken out of the file is written again.
+// A part edited in the file stays while only the memories change, said
+// so, and is never taken out; the file is kept aside before magpie
+// writes over it or removes it.
+//
+// The part holds the project's text and, after it, the project's memories
+// (project_memory.go), so a project with memories and no text of its own
+// still has the part; one with neither has none. Memory that can't be
+// read leaves every file as it is: unknown, not empty.
 func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)) {
-	text := markersOut(strings.TrimSpace(strings.ReplaceAll(p.Instr, "\r\n", "\n")))
-	wanted := map[string]bool{}
-	if text != "" {
+	mem, err := l.projectMemory(p)
+	if err != nil {
+		fail("instructions", fmt.Errorf("the project's memories can't be read, so its files are left as they are: %w", err))
+		return
+	}
+	base := projectInstrText(p, "", false)
+	ih := hash(base)
+	wanted := map[string]string{} // file → what magpie's part in it holds
+	if base != "" || mem != "" {
 		renames := projectInstrRenames(p.InstrAgents)
+		seen := map[string]bool{}
 		for _, id := range p.InstrAgents {
-			if rel := projectInstrRel(p.Dir, id, renames[id]); rel != "" {
-				wanted[rel] = true
+			rel := projectInstrRel(p.Dir, id, renames[id])
+			if rel == "" || seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			withMemory := true
+			if mem != "" {
+				abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
+				if _, err := os.Lstat(abs); err == nil && edit.IsHardLink(abs) {
+					// one file under another name too, maybe a tracked
+					// one in a pushed repository git can't tell from
+					// here: the memories stay out of it
+					withMemory = false
+					fail("memory", fmt.Errorf("%s shares its file with another name (a hard link): the project's memories are left out of it, as that name may be pushed with them", rel))
+				} else if pushed, err := pushedFile(abs); pushed {
+					withMemory = false
+					fail("memory", keptFromMemory(rel, err))
+				}
+			}
+			if text := projectInstrText(p, mem, withMemory); text != "" {
+				wanted[rel] = text
 			}
 		}
 	}
@@ -164,12 +212,20 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 	// what's no longer wanted: magpie's part out, and a file it made away
 	// once nothing of the user's is in it
 	for _, f := range p.InstrFiles {
-		if wanted[f.Path] {
+		if _, ok := wanted[f.Path]; ok {
 			continue
 		}
 		abs := filepath.Join(p.Dir, filepath.FromSlash(f.Path))
 		if err := p.inside(abs); err != nil {
 			fail("instructions", err)
+			kept = append(kept, f)
+			continue
+		}
+		if globals == nil {
+			globals = l.globalInstrFiles()
+		}
+		if isGlobalFile(abs, globals) {
+			fail("instructions", globalClash(f.Path))
 			kept = append(kept, f)
 			continue
 		}
@@ -183,8 +239,24 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 			continue
 		}
 		file := string(raw)
-		if _, _, _, ok := split(file); !ok {
+		// compared with \n line ends: a file kept with CRLF (Windows) is
+		// no edit of magpie's part; it is written back with its own
+		// (withEnds)
+		normFile := strings.ReplaceAll(file, "\r\n", "\n")
+		_, have, _, ok := split(normFile)
+		if !ok {
 			continue // the user took it out themselves
+		}
+		if f.Hash != "" && hash(have) != f.Hash {
+			// edited in the file since: what the user wrote in it stays
+			fail("instructions", fmt.Errorf("%s: magpie's part was edited in the file, so it is left in it; take it out by hand, or keep it as your own text outside magpie's lines", f.Path))
+			kept = append(kept, f)
+			continue
+		}
+		if err := l.keepProjectFile(p, abs); err != nil {
+			fail("instructions", err)
+			kept = append(kept, f)
+			continue
 		}
 		rest := own(strings.ReplaceAll(file, "\r\n", "\n"))
 		if rest == "" && f.Made {
@@ -205,6 +277,7 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 		}
 	}) {
 		abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
+		text := wanted[rel]
 		r, had := rec[rel]
 		if globals == nil {
 			globals = l.globalInstrFiles()
@@ -216,8 +289,8 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 			}
 			continue
 		}
-		if globals[realBelow(abs)] {
-			fail("instructions", fmt.Errorf("%s is an agent's user-wide instructions file, which magpie writes from the shared instructions: it's left as it is", rel))
+		if isGlobalFile(abs, globals) {
+			fail("instructions", globalClash(rel))
 			if had {
 				kept = append(kept, r)
 			}
@@ -236,16 +309,35 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 			continue
 		}
 		file := string(raw)
-		_, have, _, ok := split(file)
+		// compared with \n line ends: a file kept with CRLF (Windows) is
+		// no edit of magpie's part; it is written back with its own
+		// (withEnds)
+		normFile := strings.ReplaceAll(file, "\r\n", "\n")
+		_, have, _, ok := split(normFile)
 		switch {
 		case ok && have == text:
-			kept = append(kept, InstrFile{Path: rel, Hash: hash(text), Made: made})
+			kept = append(kept, InstrFile{Path: rel, Hash: hash(text), InstrHash: ih, Made: made})
 			continue
-		case ok && had && hash(have) != r.Hash && hash(text) == r.Hash:
+		case ok && had && r.Hash != "" && hash(have) != r.Hash && hash(text) == r.Hash:
 			// edited in the file since, and the project's text hasn't
 			// changed: the user's edit stays until it does
 			kept = append(kept, r)
 			continue
+		case ok && had && r.Hash != "" && hash(have) != r.Hash && r.sameText(ih):
+			// edited in the file since, and only the memories changed:
+			// they are no reason to write over what the user wrote
+			fail("memory", fmt.Errorf("%s: magpie's part was edited in the file, so the project's memories in it are not updated; they are again once the project's instructions change", rel))
+			kept = append(kept, r)
+			continue
+		}
+		if raw != nil {
+			if err := l.keepProjectFile(p, abs); err != nil {
+				fail("instructions", err)
+				if had {
+					kept = append(kept, r)
+				}
+				continue
+			}
 		}
 		if raw == nil {
 			if err := p.mkdirs(filepath.Dir(abs)); err != nil {
@@ -260,10 +352,60 @@ func (l *Library) syncProjectInstr(p *Project, fail func(what string, err error)
 			}
 			continue
 		}
-		kept = append(kept, InstrFile{Path: rel, Hash: hash(text), Made: made})
+		kept = append(kept, InstrFile{Path: rel, Hash: hash(text), InstrHash: ih, Made: made})
 	}
 	slices.SortFunc(kept, func(x, y InstrFile) int { return strings.Compare(x.Path, y.Path) })
 	p.InstrFiles = kept
+}
+
+// keepProjectFile keeps a project file aside (backups) before magpie
+// writes over it or removes it, in the change's backup folder: under a
+// folder of the project's own, named by a hash of its folder, so two
+// projects of one name (D:\A\app and D:\B\app) don't keep their
+// AGENTS.md under one name, the second over the first.
+func (l *Library) keepProjectFile(p *Project, abs string) error {
+	if l.kept == nil {
+		l.kept = newBackups()
+	}
+	return l.kept.keep(projectBackupGroup(p.Dir), abs)
+}
+
+// projectBackupGroup is the backup folder a project's files are kept in.
+func projectBackupGroup(dir string) string {
+	return "projects-" + hash(filepath.Clean(dir))
+}
+
+// isGlobalFile reports whether abs is, links followed or by a hard link
+// (sameDiskFile), one of globals (globalInstrFiles).
+func isGlobalFile(abs string, globals map[string]bool) bool {
+	if globals[realBelow(abs)] {
+		return true
+	}
+	for g := range globals {
+		if sameDiskFile(abs, g) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameDiskFile reports whether a and b resolve to the same file on disk,
+// either by symlink-resolved path (case-insensitively on case-folding file
+// systems) or by os.SameFile (hard links).
+func sameDiskFile(a, b string) bool {
+	if ra, rb := realBelow(a), realBelow(b); ra == rb || (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.EqualFold(ra, rb) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
+func globalClash(rel string) error {
+	return fmt.Errorf("%s is, through a link, an agent's user-wide instructions file, which magpie writes from the shared instructions: it's left as it is", rel)
 }
 
 // withEnds gives next the line ends the file it was made from has: a

@@ -166,13 +166,13 @@ func TestDigestRanksByReinforcement(t *testing.T) {
 	}
 }
 
-// The parts are fitted together, not to a cap each (#8875): room a part
-// doesn't use goes to another, so a project's memories can take more than
-// 1500 characters and global ones more than 4000. The whole stays within
-// what the parts could take before (a global part and one project's 5500,
-// at most allBudget), measured with every heading, so no one's
-// instructions grow. Before, each part stopped at its own cap however
-// little the others took.
+// The parts of an agent's digest are fitted together, not to a cap each
+// (#8875): room a part doesn't use goes to another, so global memories
+// take more than 4000 characters when the agent has its own part to spare
+// and none when it hasn't, measured with every heading. Projects' parts
+// are fitted on their own, each to projectBudget, and are in no agent's
+// digest: a project with much to say takes more than its old 1500 and
+// none of the global room.
 func TestDigestFitsTheWholeBudget(t *testing.T) {
 	at := fresh(t)
 	globals := []string{}
@@ -201,20 +201,35 @@ func TestDigestFitsTheWholeBudget(t *testing.T) {
 		return n
 	}
 
-	// a global part and one small project's: the project leaves room
+	// the global part alone: a project takes none of its room
 	if _, err := Publish(); err != nil {
 		t.Fatal(err)
 	}
 	d, _ := Digest("codex")
 	body := bodyOf(d)
-	if n := utf8.RuneCountInString(body); n > 5500 || n < 5300 {
-		t.Fatalf("one project: the body is %d characters, the room 5500", n)
+	if n := utf8.RuneCountInString(body); n > 4000 || n < 3800 {
+		t.Fatalf("one project: the body is %d characters, the room 4000", n)
 	}
-	if g := took(globals, body); g <= 4000 {
-		t.Fatalf("one project: global memories took %d, held to their old 4000", g)
+	if strings.Contains(body, "small project") {
+		t.Fatalf("a project's memory is in an agent's digest:\n%s", body)
 	}
 
-	// three projects, one with much to say: the whole 8000
+	// an agent with its own memories: the global part takes the room its
+	// own part leaves, to 5000 in all
+	save(t, "Codex keeps commits small", Rule, "agent:codex")
+	if _, err := Publish(); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = Digest("codex")
+	body = bodyOf(d)
+	if n := utf8.RuneCountInString(body); n > 5000 || n < 4800 {
+		t.Fatalf("with its own: the body is %d characters, the room 5000", n)
+	}
+	if g := took(globals, body); g <= 4000 {
+		t.Fatalf("with its own: global memories took %d, held to their old 4000", g)
+	}
+
+	// three projects, one with much to say: each fitted on its own
 	big := []string{}
 	for i := range 30 {
 		text := fmt.Sprintf("Project fact %02d: %s", i, strings.Repeat("y", 80))
@@ -225,17 +240,31 @@ func TestDigestFitsTheWholeBudget(t *testing.T) {
 	if _, err := Publish(); err != nil {
 		t.Fatal(err)
 	}
-	d, _ = Digest("codex")
-	body = bodyOf(d)
-	if n := utf8.RuneCountInString(body); n > allBudget || n < allBudget-200 {
-		t.Fatalf("three projects: the body is %d characters, the budget %d", n, allBudget)
+	d2, _ := Digest("codex")
+	if d2 != d {
+		t.Fatal("projects' memories changed an agent's digest")
 	}
-	if p := took(big, body); p <= 1500 {
-		t.Fatalf("a project with much to say took %d, held to its old 1500:\n%s", p, body)
+	f, err := view()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range []string{"The small project builds with make", "The third project is archived"} {
-		if !strings.Contains(body, s) {
-			t.Fatalf("lacks %q", s)
+	for key, want := range map[string]string{"small": "The small project builds with make", "third": "The third project is archived"} {
+		if part := f.Digest["project:github.com/u/"+key]; !strings.Contains(part, want) {
+			t.Fatalf("%s's part lacks %q: %q", key, want, part)
+		}
+	}
+	part := f.Digest["project:github.com/u/big"]
+	if n := utf8.RuneCountInString(part); n > projectBudget {
+		t.Fatalf("the big project's part is %d characters, its budget %d", n, projectBudget)
+	}
+	if p := took(big, part); p <= 1500 {
+		t.Fatalf("a project with much to say took %d, held to its old 1500:\n%s", p, part)
+	}
+	for _, df := range f.DigestFor {
+		for s := range df {
+			if strings.HasPrefix(s, "project:") {
+				t.Fatalf("an agent's published digest holds %s", s)
+			}
 		}
 	}
 }
@@ -270,12 +299,26 @@ func TestFitIsMeasured(t *testing.T) {
 	pool := ranked(f.Memories, *at)
 	for _, budget := range []int{40, 150, 400, 900, 2500, 100000} {
 		allBudget = budget
+		// each project's part, fitted on its own, is within its budget
+		// as rendered, and holds its own memories only
+		for _, scope := range []string{"project:a", "project:b"} {
+			secs := fitIn(f, pool, "", func(s string) bool { return s == scope }, budget, false, true)
+			// as ProjectDigest renders it: projectHead, then the part
+			if n := utf8.RuneCountInString(projectHead + secs[scope]); len(secs) > 0 && n > budget {
+				t.Fatalf("budget %d, %s: %d characters", budget, scope, n)
+			}
+			for s := range secs {
+				if s != scope {
+					t.Fatalf("budget %d, %s's fit holds %s", budget, scope, s)
+				}
+			}
+		}
 		for _, agent := range []string{"", "codex"} {
 			for _, omitWhy := range []bool{false, true} {
 				secs := fit(f, pool, agent, omitWhy)
 				body := strings.Join(compose(f, secs, agent), "\n\n")
-				// a global part, project a's and b's, and codex's own
-				was := 4000 + 1500 + 1500
+				// a global part and codex's own: projects' go elsewhere
+				was := 4000
 				if agent != "" {
 					was += 1000
 				}
@@ -293,6 +336,12 @@ func TestFitIsMeasured(t *testing.T) {
 				}
 				for _, m := range pool {
 					if taken[m] || strings.HasPrefix(m.Scope, "agent:") && m.Scope != "agent:"+agent {
+						continue
+					}
+					if strings.HasPrefix(m.Scope, "project:") {
+						if strings.Contains(body, "- "+m.ID+" ") {
+							t.Fatalf("budget %d, %q: %s, a project's, is in an agent's digest", budget, agent, m.ID)
+						}
 						continue
 					}
 					// left out: beside what was taken, it would be over

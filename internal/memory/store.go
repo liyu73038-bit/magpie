@@ -73,11 +73,13 @@ type meta struct {
 	DigestFor   map[string]map[string]string `json:"digestFor,omitempty"`
 	DigestNoWhy bool                         `json:"digestNoWhy,omitempty"`
 	Published   time.Time                    `json:"published,omitzero"`
-	Dismissed   []string                     `json:"dismissed,omitempty"`
-	Removed     map[string]time.Time         `json:"removed,omitempty"`
-	Declined    []string                     `json:"declined,omitempty"`
-	Used        map[string]use               `json:"used,omitempty"`
-	Written     map[string]string            `json:"written,omitempty"`
+	// DigestVersion: file.DigestVersion
+	DigestVersion int                  `json:"digestVersion,omitempty"`
+	Dismissed     []string             `json:"dismissed,omitempty"`
+	Removed       map[string]time.Time `json:"removed,omitempty"`
+	Declined      []string             `json:"declined,omitempty"`
+	Used          map[string]use       `json:"used,omitempty"`
+	Written       map[string]string    `json:"written,omitempty"`
 }
 
 // use is when a search last returned a memory, and how often, and the
@@ -500,6 +502,7 @@ func readShared() (*file, error) {
 		}
 		f.metaB = b
 		f.Projects, f.Digest, f.DigestFor, f.DigestNoWhy, f.Published, f.Dismissed, f.Removed, f.Declined = mt.Projects, mt.Digest, mt.DigestFor, mt.DigestNoWhy, mt.Published, mt.Dismissed, mt.Removed, mt.Declined
+		f.DigestVersion = mt.DigestVersion
 		if mt.Written != nil {
 			f.written = mt.Written
 		}
@@ -642,7 +645,7 @@ func writeMetaOnly(f *file) error {
 		written = map[string]string{}
 	}
 	mt := meta{Version: 1, Projects: f.Projects, Digest: f.Digest, DigestFor: f.DigestFor, DigestNoWhy: f.DigestNoWhy, Published: f.Published, Dismissed: f.Dismissed,
-		Removed: f.Removed, Declined: f.Declined, Written: written}
+		Removed: f.Removed, Declined: f.Declined, Written: written, DigestVersion: f.DigestVersion}
 	kept := make(map[string]bool, len(f.Memories))
 	for _, m := range f.Memories {
 		if !validID(m.ID) || f.broken[m.ID] || kept[m.ID] {
@@ -717,7 +720,7 @@ func write(f *file) error {
 		written = map[string]string{}
 	}
 	mt := meta{Version: 1, Projects: f.Projects, Digest: f.Digest, DigestFor: f.DigestFor, DigestNoWhy: f.DigestNoWhy, Published: f.Published, Dismissed: f.Dismissed,
-		Removed: f.Removed, Declined: f.Declined, Written: written}
+		Removed: f.Removed, Declined: f.Declined, Written: written, DigestVersion: f.DigestVersion}
 	var ops []op
 	kept := map[string]bool{}
 	for _, m := range f.Memories {

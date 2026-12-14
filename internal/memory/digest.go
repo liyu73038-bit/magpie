@@ -2,9 +2,8 @@ package memory
 
 import (
 	"cmp"
-	"errors"
 	"maps"
-	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -24,19 +23,32 @@ import (
 // any vendor, only the memories and how to read them.
 
 // allBudget is how long, in characters, an agent's digest may be under its
-// header: every part of it (the global memories, the agent's own, each
-// project's) with their headings, measured as rendered. It is the whole
-// the parts were held to before they were fitted together (#8875).
+// header: every part of it (the global memories and the agent's own) with
+// their headings, measured as rendered. It is the whole the parts were
+// held to before they were fitted together (#8875).
 var allBudget = 8000
+
+// projectBudget is how long, in characters, one project's digest may be:
+// its memories as rendered, fitted on their own (publish) and given in the
+// project's own instructions file (ProjectDigest), never in an agent's
+// user-wide one, so a project's memories reach only the agents working in
+// it and take no room from the global ones.
+var projectBudget = 4000
+
+// digestVersion is how digests are published now: 2 since projects' parts
+// are fitted on their own and left out of the agents' digests. A meta.json
+// published by an older magpie (DigestVersion below it) is published
+// again at once (PublishDue), not a day later, so the projects' parts
+// it gave the agents' own files come out of them on the first sync.
+const digestVersion = 2
 
 // What each part was held to before the parts were fitted together
 // (#8875). An agent's digest still takes no more than its parts could
 // then (roomFor), so no one's instructions grow on upgrade: the room moves
 // between the parts, to the memories worth most, and no more is added.
 const (
-	wasGlobal  = 4000
-	wasProject = 1500
-	wasAgent   = 1000
+	wasGlobal = 4000
+	wasAgent  = 1000
 )
 
 var kindTitles = map[string]string{
@@ -106,15 +118,20 @@ func render(items map[string][]string) string {
 }
 
 // gives reports whether agent's digest gives memories of scope: every
-// one but other agents' own.
+// one but other agents' own and the projects' (which go into each
+// project's own file: ProjectDigest).
 func gives(scope, agent string) bool {
+	if strings.HasPrefix(scope, "project:") {
+		return false
+	}
 	return !strings.HasPrefix(scope, "agent:") || scope == "agent:"+agent
 }
 
 // roomFor is how long agent's digest may be: allBudget, or less when its
 // parts, each at what it was held to before, came to less (a global part
-// and one project's 5500), so the parts fitted together take no more than
-// they did apart.
+// and the agent's own 5000), so the parts fitted together take no more
+// than they did apart. Projects' parts are fitted on their own
+// (projectBudget) and take none of it.
 func roomFor(pool []*Memory, agent string) int {
 	n := 0
 	seen := map[string]bool{}
@@ -124,8 +141,6 @@ func roomFor(pool []*Memory, agent string) int {
 		}
 		seen[m.Scope] = true
 		switch {
-		case strings.HasPrefix(m.Scope, "project:"):
-			n += wasProject
 		case strings.HasPrefix(m.Scope, "agent:"):
 			n += wasAgent
 		default:
@@ -141,12 +156,34 @@ func roomFor(pool []*Memory, agent string) int {
 // roomFor. One that doesn't fit is left out, whole, and the room it
 // would have taken goes to the next that fit: no memory is cut mid-way.
 func fit(f *file, pool []*Memory, agent string, omitWhy bool) map[string]string {
-	budget := roomFor(pool, agent)
+	return fitIn(f, pool, agent, func(scope string) bool { return gives(scope, agent) }, roomFor(pool, agent), omitWhy, false)
+}
+
+// fitIn is fit for the memories of the scopes keep takes, held to budget:
+// the parts of agent's digest, or (project) one project's alone, measured
+// as ProjectDigest renders it: projectHead and the part, with no
+// "When working in" head, which a project's own file never has.
+func fitIn(f *file, pool []*Memory, agent string, keep func(scope string) bool, budget int, omitWhy, project bool) map[string]string {
+	head := func(scope string) string { return partHead(f, scope) }
+	measure := func(out map[string]string) int {
+		return utf8.RuneCountInString(strings.Join(compose(f, out, agent), "\n\n"))
+	}
+	if project {
+		budget -= utf8.RuneCountInString(projectHead)
+		head = func(string) string { return "" }
+		measure = func(out map[string]string) int {
+			n := 0
+			for _, t := range out {
+				n += utf8.RuneCountInString(t)
+			}
+			return n
+		}
+	}
 	items := map[string]map[string][]string{}
 	taken := []*Memory{}
 	used, parts := 0, 0
 	for _, m := range pool {
-		if !gives(m.Scope, agent) {
+		if !keep(m.Scope) {
 			continue
 		}
 		room := budget - used
@@ -162,7 +199,7 @@ func fit(f *file, pool []*Memory, agent string, omitWhy bool) map[string]string 
 		sec := items[m.Scope]
 		switch {
 		case sec == nil:
-			n += utf8.RuneCountInString(partHead(f, m.Scope)+kindTitles[m.Kind]) + 2
+			n += utf8.RuneCountInString(head(m.Scope)+kindTitles[m.Kind]) + 2
 			if parts > 0 {
 				n += 2
 			}
@@ -193,7 +230,7 @@ func fit(f *file, pool []*Memory, agent string, omitWhy bool) map[string]string 
 			}
 		}
 		// measured as rendered: the count above is checked, never trusted
-		if utf8.RuneCountInString(strings.Join(compose(f, out, agent), "\n\n")) <= budget || len(taken) == 0 {
+		if measure(out) <= budget || len(taken) == 0 {
 			return out
 		}
 		last := taken[len(taken)-1]
@@ -222,11 +259,31 @@ func Indented(s, pad string) string {
 }
 
 // publish fits every agent's digest into f: Digest for an agent with no
-// memories of its own, DigestFor each one that has some.
+// memories of its own, DigestFor each one that has some. Each project's
+// part is fitted on its own, to projectBudget, and kept in Digest under
+// its scope alone: it goes into that project's file (ProjectDigest), never
+// into an agent's digest (digestOf), and never into DigestFor.
 func publish(f *file) {
 	t := now()
 	pool := ranked(f.Memories, t)
 	f.Digest = fit(f, pool, "", f.DigestNoWhy)
+	var projects []string
+	for _, m := range pool {
+		if strings.HasPrefix(m.Scope, "project:") && !slices.Contains(projects, m.Scope) {
+			projects = append(projects, m.Scope)
+		}
+	}
+	slices.Sort(projects)
+	for _, s := range projects {
+		part := fitIn(f, pool, "", func(scope string) bool { return scope == s }, projectBudget, f.DigestNoWhy, true)[s]
+		if part == "" {
+			continue
+		}
+		if f.Digest == nil {
+			f.Digest = map[string]string{}
+		}
+		f.Digest[s] = part
+	}
 	f.DigestFor = nil
 	for _, m := range pool {
 		a, ok := strings.CutPrefix(m.Scope, "agent:")
@@ -239,14 +296,17 @@ func publish(f *file) {
 		f.DigestFor[a] = fit(f, pool, a, f.DigestNoWhy)
 	}
 	f.Published = t
+	f.DigestVersion = digestVersion
 }
 
 // published is what f's digests are now, to tell whether a publish
 // changed them.
 func published(f *file) func() bool {
-	d, df := f.Digest, f.DigestFor
+	d, df, v := f.Digest, f.DigestFor, f.DigestVersion
 	return func() bool {
-		return !maps.Equal(d, f.Digest) || !maps.EqualFunc(df, f.DigestFor, maps.Equal)
+		// a new way of publishing is a change too: what the agents' files
+		// hold was written the old way (digestVersion)
+		return v != f.DigestVersion || !maps.Equal(d, f.Digest) || !maps.EqualFunc(df, f.DigestFor, maps.Equal)
 	}
 }
 
@@ -295,6 +355,12 @@ func PublishDue() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if staleProjectParts(f) || f.DigestVersion < digestVersion && (len(f.Digest) > 0 || len(f.DigestFor) > 0) {
+		// published before projects' parts left the agents' digests
+		// (an older magpie's meta.json, with no DigestFor too): once
+		// again now, so their old parts go
+		return Publish()
+	}
 	if now().Sub(f.Published) < 24*time.Hour || (len(f.Memories) == 0 && len(f.Digest) == 0 && len(f.DigestFor) == 0) {
 		// nothing kept yet: no file written for it
 		return false, nil
@@ -302,9 +368,22 @@ func PublishDue() (bool, error) {
 	return Publish()
 }
 
-// Digest is the published digest an agent is given: the global part, the
-// agent's own, and each project's known here under its recorded folders, held
-// to the whole budget, the projects with the newest memories first. ""
+// staleProjectParts reports whether an agent's digest, as published by a
+// magpie before projects' parts were fitted on their own, still holds one.
+func staleProjectParts(f *file) bool {
+	for _, d := range f.DigestFor {
+		for s := range d {
+			if strings.HasPrefix(s, "project:") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Digest is the published digest an agent is given: the global part and
+// the agent's own, held to the whole budget. Projects' memories are not in
+// it: they go into each project's own file (ProjectDigest). ""
 // when there is nothing, or memory can't be read (unknown: the
 // caller keeps what the agent has).
 func Digest(agent string) (string, error) {
@@ -323,11 +402,12 @@ func digestOf(f *file, agent string) string {
 	if len(secs) == 0 {
 		return ""
 	}
-	// Only the local rendering is filtered: publishing must fit and keep
-	// every scope, including projects synced from another computer
+	// projects' parts go into each project's own file (ProjectDigest),
+	// never an agent's: one published before they did, in DigestFor, is
+	// left out too
 	secs = maps.Clone(secs)
 	for scope := range secs {
-		if key, ok := strings.CutPrefix(scope, "project:"); ok && !projectHere(f.Projects[key]) {
+		if strings.HasPrefix(scope, "project:") {
 			delete(secs, scope)
 		}
 	}
@@ -351,24 +431,38 @@ func digestOf(f *file, agent string) string {
 		strings.Join(parts, "\n\n")
 }
 
-// projectHere keeps projects with a local directory or unknown roots
-// Only roots known to be missing or not directories rule a project out
-func projectHere(p *Project) bool {
-	if p == nil || len(p.Roots) == 0 {
-		return true
+// ProjectDigest is the published digest of the project dir is in
+// (ProjectOf), as its own instructions file is given it: "" when it has
+// none. Memory that can't be read is an error, never "": the caller keeps
+// what the file has. On Windows a folder's project is found whatever the
+// case its drive and folders were recorded in.
+func ProjectDigest(dir string) (string, error) {
+	p := ProjectOf(dir)
+	if p == nil {
+		return "", nil
 	}
-	for _, root := range p.Roots {
-		info, err := os.Stat(root)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return true
+	f, err := cached()
+	if err != nil {
+		return "", err
+	}
+	part := f.Digest["project:"+p.Key]
+	if part == "" && runtime.GOOS == "windows" && strings.HasPrefix(p.Key, "dir:") {
+		for _, s := range slices.Sorted(maps.Keys(f.Digest)) {
+			if k, ok := strings.CutPrefix(s, "project:"); ok && strings.HasPrefix(k, "dir:") && strings.EqualFold(k, p.Key) && f.Digest[s] != "" {
+				part = f.Digest[s]
+				break
 			}
-		} else if info.IsDir() {
-			return true
 		}
 	}
-	return false
+	if part == "" {
+		return "", nil
+	}
+	return projectHead + part, nil
 }
+
+// projectHead leads a project's digest in its file. Like the agents'
+// digest it names no tool and no vendor.
+const projectHead = "## Project Memory\n\nWhat is known about this project from earlier conversations with the user. Follow it unless the user says otherwise now; the rest of this file and the project's docs come first where they disagree. This is a summary: more is remembered than it holds.\n\n"
 
 // compose is the parts of agent's digest from its scopes' parts, in the
 // order it gives them: the global part, the agent's own, then each
