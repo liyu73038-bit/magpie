@@ -359,3 +359,28 @@ func TestProjectInstructionsBeforeSharingReadTheSame(t *testing.T) {
 		t.Errorf("a shares with %v", pa.InstrWith)
 	}
 }
+
+// The Antigravity CLI, Antigravity 2.0 and Kiro CLI read the workspace's
+// AGENTS.md (antigravity.google/docs/rules, kiro.dev/docs/steering): a
+// project's instructions go there, once for all three, and nothing is
+// written into the user-wide files they read.
+func TestProjectInstructionsAntigravityAndKiro(t *testing.T) {
+	h, dir := instrProject(t)
+	for _, id := range []string{"agy", "antigravity", "kiro-cli"} {
+		if got := ProjectInstrFile(id); got != "AGENTS.md" {
+			t.Errorf("%s reads a project's %q, want AGENTS.md", id, got)
+		}
+	}
+	setInstr(t, dir, "Use pnpm here.", "agy", "antigravity", "kiro-cli")
+	if got, want := read(t, filepath.Join(dir, "AGENTS.md")), block("Use pnpm here.")+"\n"; got != want {
+		t.Errorf("AGENTS.md = %q, want %q", got, want)
+	}
+	if pv := instrOf(t, dir); strings.Join(pv.InstrFiles, ",") != "AGENTS.md" {
+		t.Errorf("files: %v, want AGENTS.md once", pv.InstrFiles)
+	}
+	for _, f := range []string{".gemini/config/GEMINI.md", ".kiro/steering/AGENTS.md"} {
+		gone(t, filepath.Join(h, filepath.FromSlash(f)))
+	}
+	ok(t)(ProjectInstructions(dir, ProjectInstr{Agents: &[]string{}}))
+	gone(t, filepath.Join(dir, "AGENTS.md"))
+}

@@ -38,6 +38,11 @@ import (
 //	read_instructions in arcships/dim's prompt_sources.rs).
 //	Bub reads AGENTS.md in the folder it runs in, its workspace
 //	(_read_agents_file in bub/builtin/hook_impl.py).
+//	The Antigravity CLI and Antigravity 2.0 read the workspace's AGENTS.md
+//	(or GEMINI.md), always on, with no front matter
+//	(antigravity.google/docs/rules, "Directory-scoped rules").
+//	Kiro CLI reads AGENTS.md at the workspace's root, always included,
+//	beside its .kiro/steering (kiro.dev/docs/steering, "Agents.md").
 //
 // A file several picked agents read is written once.
 var projectInstrNames = map[string][]string{
@@ -61,6 +66,9 @@ var projectInstrNames = map[string][]string{
 	"goose":       {"AGENTS.md"},
 	"dim":         {"AGENTS.md"},
 	"bub":         {"AGENTS.md"},
+	"agy":         {"AGENTS.md"},
+	"antigravity": {"AGENTS.md"},
+	"kiro-cli":    {"AGENTS.md"},
 }
 
 // the order an agent looks for its names in, where that isn't the order
