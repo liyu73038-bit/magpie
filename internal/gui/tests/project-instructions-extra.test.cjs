@@ -144,6 +144,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await agy.waitFor();
         await page.waitForFunction(() => document.activeElement?.dataset.lib?.endsWith(":antigravity"));
         assert.equal(await card.locator(".lib-projextra-add").count(), 0, "every agent with a file of its own has its box");
+        // closing an empty newly-opened box hides it and returns the agent to the menu
+        await press(page, card.locator('.lib-projextra[data-agent="antigravity"] .lib-projextra-close'));
+        await page.waitForFunction(() => !document.querySelector('#view-library .lib-projextra[data-agent="antigravity"]'));
+        assert.equal(await card.locator(".lib-projextra-add").count(), 1, "closing returns the agent to the menu");
+        await press(page, add);
+        await items.first().waitFor();
+        await press(page, items.first());
+        await agy.waitFor();
 
         const bar = page.locator("#view-library .lib-savebar");
         assert.equal(await bar.isHidden(), true);

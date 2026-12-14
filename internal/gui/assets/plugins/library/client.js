@@ -10971,9 +10971,10 @@ magpie.plugin("library", (ctx) => {
     w.append(el("div", "sub", files.join(", ")));
     row.append(w, agentChips(all, on, projectChange("projects/instructions", p.dir, "", say), { via }));
     det.append(row);
-    projectInstrExtras(p, det);
+    const addExtra = projectInstrExtras(p, det);
     det.onclick = (e) => e.stopPropagation();
     card.append(det);
+    if (addExtra) card.append(addExtra);
     const share = projectInstrShare(p);
     if (share) card.append(share);
     card.append(el("p", "lib-aside lib-projfoot", t("Written between two marker lines in the file each agent reads in the project — the rest of the file stays yours. A file magpie makes is kept out of git, its .gitignore untouched.")));
@@ -10986,6 +10987,9 @@ magpie.plugin("library", (ctx) => {
   // What the project tells one agent alone (#9665), in a file of magpie's
   // that only that agent reads in the project: a box for each agent that
   // has some, or was picked from the menu, saved with the page's Save.
+  // Returns the "Only for one agent" bar (or null when every eligible agent
+  // already has a box) so the caller places it on the card beside the share
+  // bar, aligned with it rather than double-indented inside .lib-detail.
   function projectInstrExtras(p, det) {
     const files = new Map(); // key → the file its agents read
     for (const a of shownAgents()) if (a.projectInstrExtra) files.set(extraKey(a.id), a.projectInstrExtra);
@@ -10995,12 +10999,30 @@ magpie.plugin("library", (ctx) => {
     // longer here doesn't go from under the hand emptying it
     const has = (k) => (p.instrExtra?.[k] || "") !== "" || Object.hasOwn(typed, k) || projExtraOpen.has(p.dir + "\n" + k);
     const keys = [...new Set([...files.keys(), ...Object.keys(p.instrExtra || {}), ...Object.keys(typed)])].sort();
-    if (!keys.length) return;
+    if (!keys.length) return null;
     for (const k of keys.filter(has)) {
       const name = extraName(k);
       const box = el("div", "lib-projextra");
       box.dataset.agent = k;
-      box.append(el("label", "lib-lab", files.get(k) ? t("Only for {agent}, in {file}", { agent: name, file: files.get(k) }) : t("Only for {agent}", { agent: name })));
+      const head = el("div", "lib-projextra-head");
+      head.append(el("label", "lib-lab", files.get(k) ? t("Only for {agent}, in {file}", { agent: name, file: files.get(k) }) : t("Only for {agent}", { agent: name })));
+      const saved = (p.instrExtra?.[k] || "") !== "";
+      const close = button("", "lib-x lib-projextra-close", async () => {
+        if (saved) {
+          if (!await change("projects/instructions", { dir: p.dir, extra: { [k]: "" } }, t("{name} tells {agents} nothing of its own now", { name: p.name, agents: name }))) return;
+        }
+        if (projExtras[p.dir]) {
+          delete projExtras[p.dir][k];
+          if (!Object.keys(projExtras[p.dir]).length) delete projExtras[p.dir];
+        }
+        projExtraOpen.delete(p.dir + "\n" + k);
+        render();
+      });
+      close.append(svg(GLYPH.x, 11, 1.6));
+      close.title = saved ? t("Remove instructions for {agent}", { agent: name }) : t("Close");
+      close.setAttribute("aria-label", close.title);
+      head.append(close);
+      box.append(head);
       const why = p.problems?.["instructions:" + k];
       if (why) box.append(el("div", "lib-err", why));
       const ta = el("textarea", "lib-text small");
@@ -11015,8 +11037,9 @@ magpie.plugin("library", (ctx) => {
       det.append(box);
     }
     const rest = keys.filter((k) => files.has(k) && !has(k));
-    if (!rest.length) return;
+    if (!rest.length) return null;
     const bar = el("div", "lib-projopts lib-projextra-add");
+    bar.onclick = (e) => e.stopPropagation();
     const b = menuButton(t("Only for one agent"), "lib-projpick", () => {
       openProtoMenu(b, rest.map((k) => ({ v: k, name: extraName(k), literalName: true, note: files.get(k) })), "", (k) => {
         projExtraOpen.add(p.dir + "\n" + k);
@@ -11026,7 +11049,7 @@ magpie.plugin("library", (ctx) => {
     });
     b.setAttribute("aria-expanded", "false");
     bar.append(b);
-    det.append(bar);
+    return bar;
   }
 
   // One text for several projects (yue_chen_0218 on X): the menu picks the

@@ -45,13 +45,23 @@ func extraProblem(res *Result, what string) string {
 // made for it go, and git never sees them.
 func TestProjectInstructionsExtraEachAgentsFile(t *testing.T) {
 	_, dir := instrProject(t)
-	setExtra(t, dir, "claude", "Claude only.\r\n", "agy", "Agy only.", "kiro-cli", "Kiro only.", "cursor", "  Cursor only.  ", "cline", "Cline only.")
+	setExtra(t, dir,
+		"claude", "Claude only.\r\n",
+		"agy", "Agy only.",
+		"kiro-cli", "Kiro only.",
+		"cursor", "  Cursor only.  ",
+		"cline", "Cline only.",
+		"copilot", "Copilot only.",
+		"codebuddy", "CodeBuddy only.",
+	)
 	want := map[string]string{
-		".claude/rules/magpie.md":  "Claude only.\n",
-		".agents/rules/magpie.md":  "---\ntrigger: always_on\n---\n\nAgy only.\n",
-		".kiro/steering/magpie.md": "Kiro only.\n",
-		".cursor/rules/magpie.mdc": "---\nalwaysApply: true\n---\n\nCursor only.\n",
-		".clinerules/magpie.md":    "Cline only.\n",
+		".claude/rules/magpie.md":                     "Claude only.\n",
+		".agents/rules/magpie.md":                     "---\ntrigger: always_on\n---\n\nAgy only.\n",
+		".kiro/steering/magpie.md":                    "Kiro only.\n",
+		".cursor/rules/magpie.mdc":                    "---\nalwaysApply: true\n---\n\nCursor only.\n",
+		".clinerules/magpie.md":                       "Cline only.\n",
+		".github/instructions/magpie.instructions.md": "---\napplyTo: \"**\"\n---\n\nCopilot only.\n",
+		".codebuddy/rules/magpie/RULE.mdc":            "---\nalwaysApply: true\n---\n\nCodeBuddy only.\n",
 	}
 	for rel, w := range want {
 		if got := read(t, filepath.Join(dir, filepath.FromSlash(rel))); got != w {
@@ -65,10 +75,10 @@ func TestProjectInstructionsExtraEachAgentsFile(t *testing.T) {
 	if pv.Instr != "" || len(pv.InstrAgents) != 0 || len(pv.InstrFiles) != 0 {
 		t.Errorf("the shared part changed: %q %v %v", pv.Instr, pv.InstrAgents, pv.InstrFiles)
 	}
-	if pv.InstrExtra["antigravity"] != "Agy only." || pv.InstrExtra["agy"] != "" || pv.InstrExtra["cursor"] != "Cursor only." {
+	if pv.InstrExtra["antigravity"] != "Agy only." || pv.InstrExtra["agy"] != "" || pv.InstrExtra["cursor"] != "Cursor only." || pv.InstrExtra["copilot"] != "Copilot only." || pv.InstrExtra["codebuddy"] != "CodeBuddy only." {
 		t.Errorf("view: %v", pv.InstrExtra)
 	}
-	if got := strings.Join(pv.InstrExtraFiles, ","); got != ".agents/rules/magpie.md,.claude/rules/magpie.md,.clinerules/magpie.md,.cursor/rules/magpie.mdc,.kiro/steering/magpie.md" {
+	if got := strings.Join(pv.InstrExtraFiles, ","); got != ".agents/rules/magpie.md,.claude/rules/magpie.md,.clinerules/magpie.md,.codebuddy/rules/magpie/RULE.mdc,.cursor/rules/magpie.mdc,.github/instructions/magpie.instructions.md,.kiro/steering/magpie.md" {
 		t.Errorf("files: %s", got)
 	}
 	g, _ := gitOf(dir)
@@ -89,24 +99,24 @@ func TestProjectInstructionsExtraEachAgentsFile(t *testing.T) {
 	if got := read(t, filepath.Join(dir, ".claude", "rules", "magpie.md")); got != "Claude, again.\n" {
 		t.Errorf("rewritten = %q", got)
 	}
-	setExtra(t, dir, "claude", "", "antigravity", " ", "kiro-cli", "", "cursor", "", "cline", "")
-	for _, d := range []string{".claude", ".agents", ".kiro", ".cursor", ".clinerules"} {
+	setExtra(t, dir, "claude", "", "antigravity", " ", "kiro-cli", "", "cursor", "", "cline", "", "copilot", "", "codebuddy", "")
+	for _, d := range []string{".claude", ".agents", ".kiro", ".cursor", ".clinerules", ".github", ".codebuddy"} {
 		gone(t, filepath.Join(dir, d))
 	}
 	if pv := instrOf(t, dir); len(pv.InstrExtra) != 0 || len(pv.InstrExtraFiles) != 0 {
 		t.Errorf("after clearing: %v %v", pv.InstrExtra, pv.InstrExtraFiles)
 	}
-	if ex := read(t, filepath.Join(g.Common, "info", "exclude")); strings.Contains(ex, "magpie.md") {
+	if ex := read(t, filepath.Join(g.Common, "info", "exclude")); strings.Contains(ex, "magpie.md") || strings.Contains(ex, "magpie.instructions.md") || strings.Contains(ex, "RULE.mdc") {
 		t.Errorf("info/exclude still lists them:\n%s", ex)
 	}
 }
 
 // A body that starts with --- is given an empty front matter first, or
-// the agent would take its first lines for one; Antigravity's keeps its
-// trigger.
+// the agent would take its first lines for one; agents with front matter
+// keep theirs.
 func TestProjectInstructionsExtraBodyLikeFrontMatter(t *testing.T) {
 	_, dir := instrProject(t)
-	setExtra(t, dir, "claude", "---\nNot front matter.", "kiro-cli", "---\nNor this.", "antigravity", "---\nNor here.")
+	setExtra(t, dir, "claude", "---\nNot front matter.", "kiro-cli", "---\nNor this.", "antigravity", "---\nNor here.", "copilot", "---\nNor copilot.")
 	if got, want := read(t, filepath.Join(dir, ".claude", "rules", "magpie.md")), "---\n---\n\n---\nNot front matter.\n"; got != want {
 		t.Errorf("claude = %q, want %q", got, want)
 	}
@@ -115,6 +125,9 @@ func TestProjectInstructionsExtraBodyLikeFrontMatter(t *testing.T) {
 	}
 	if got, want := read(t, filepath.Join(dir, ".agents", "rules", "magpie.md")), "---\ntrigger: always_on\n---\n\n---\nNor here.\n"; got != want {
 		t.Errorf("antigravity = %q, want %q", got, want)
+	}
+	if got, want := read(t, filepath.Join(dir, ".github", "instructions", "magpie.instructions.md")), "---\napplyTo: \"**\"\n---\n\n---\nNor copilot.\n"; got != want {
+		t.Errorf("copilot = %q, want %q", got, want)
 	}
 }
 

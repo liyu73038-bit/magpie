@@ -15,31 +15,39 @@ import (
 )
 
 // A project can give one agent instructions of its own besides the ones
-// every picked agent reads (#9665): a file of magpie's in the folder of
-// rules that agent reads in a project by itself, the whole file magpie's.
-// Only an agent whose docs name such a folder is listed; the rest read a
-// project's instructions from its shared file alone (AGENTS.md, CLAUDE.md…),
-// and a part for one of them would reach every agent reading that file:
+// every picked agent reads (#9665): a file of magpie's that agent reads in
+// a project by itself, the whole file magpie's. Only an agent whose docs
+// name such a file or folder is listed; the rest read a project's
+// instructions from its shared file alone (AGENTS.md, CLAUDE.md…), and a
+// part for one of them would reach every agent reading that file:
 //
-//	Claude Code   .claude/rules/magpie.md    every .md there, one without paths at launch (code.claude.com/docs/en/memory)
-//	Antigravity   .agents/rules/magpie.md    trigger: always_on in its front matter, which every rule there needs
+//	Claude Code   .claude/rules/magpie.md                         every .md there, one without paths at launch (code.claude.com/docs/en/memory)
+//	Antigravity   .agents/rules/magpie.md                         trigger: always_on in its front matter, which every rule there needs
 //	              (antigravity.google/docs/rules; the CLI and 2.0 read one folder)
-//	Kiro CLI      .kiro/steering/magpie.md   always included without front matter (kiro.dev/docs/steering)
-//	Cursor        .cursor/rules/magpie.mdc   alwaysApply: true, or it is applied only when asked for (cursorFront)
-//	Cline         .clinerules/magpie.md      always active without front matter (docs.cline.bot/customization/cline-rules)
+//	Kiro CLI      .kiro/steering/magpie.md                        always included without front matter (kiro.dev/docs/steering)
+//	Cursor        .cursor/rules/magpie.mdc                        alwaysApply: true, or it is applied only when asked for (cursorFront)
+//	Cline         .clinerules/magpie.md                           always active without front matter (docs.cline.bot/customization/cline-rules)
+//	Copilot CLI   .github/instructions/magpie.instructions.md     applyTo: "**" in its front matter (docs.github.com/en/copilot)
+//	CodeBuddy     .codebuddy/rules/magpie/RULE.mdc                alwaysApply: true in its front matter (CodeBuddy Code project rules)
 //
-// Codex, OpenCode, Pi, Copilot CLI, Gemini CLI, Qwen Code, CodeBuddy and
-// the rest read no such folder of a project's, so none is listed. A file
-// is recorded with the hash of all of it as written (InstrExtraFiles), as a
-// project's subagents are: magpie rewrites or removes one only while it is
-// exactly so, never writes over a file there it didn't make, and one the
-// user changed is theirs from then on.
+// Codex (no isolated rule folder; AGENTS.override.md overrides AGENTS.md and
+// .codex/config.toml developer_instructions needs trust/merge semantics),
+// OpenCode (requires mutating opencode.json/opencode.jsonc instructions array
+// alongside project_mcp.go), Pi (.pi/APPEND_SYSTEM.md shadows user-wide
+// ~/.pi/agent/APPEND_SYSTEM.md), Gemini CLI (reads GEMINI.md alone), Qwen
+// Code (reads QWEN.md alone) and the rest are not listed. A file is recorded
+// with the hash of all of it as written (InstrExtraFiles), as a project's
+// subagents are: magpie rewrites or removes one only while it is exactly so,
+// never writes over a file there it didn't make, and one the user changed is
+// theirs from then on.
 var projectExtraSpecs = map[string]projectExtraSpec{
 	"claude":      {rel: ".claude/rules/magpie.md"},
 	"antigravity": {rel: ".agents/rules/magpie.md", front: [][2]string{{"trigger", "always_on"}}},
 	"kiro-cli":    {rel: ".kiro/steering/magpie.md"},
 	"cursor":      {rel: ".cursor/rules/magpie.mdc", front: [][2]string{{"alwaysApply", "true"}}},
 	"cline":       {rel: ".clinerules/magpie.md"},
+	"copilot":     {rel: ".github/instructions/magpie.instructions.md", front: [][2]string{{"applyTo", `"**"`}}},
+	"codebuddy":   {rel: ".codebuddy/rules/magpie/RULE.mdc", front: [][2]string{{"alwaysApply", "true"}}},
 }
 
 // projectExtraSpec is an agent's own file in a project, and the front

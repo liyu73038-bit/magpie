@@ -65,7 +65,8 @@ const libraryProjectUsage = `magpie library project [--json]      the projects (
                                      magpie's the agent alone reads in the project:
                                      .claude/rules/magpie.md (Claude Code), .agents/rules/magpie.md (Antigravity),
                                      .kiro/steering/magpie.md (Kiro CLI), .cursor/rules/magpie.mdc (Cursor),
-                                     .clinerules/magpie.md (Cline); the text and its agents stay as they are
+                                     .clinerules/magpie.md (Cline), .github/instructions/magpie.instructions.md (Copilot CLI),
+                                     .codebuddy/rules/magpie/RULE.mdc (CodeBuddy); the text and its agents stay as they are
   magpie library project export <dir> [file]   what the project has, and the hooks, subagents and sources that
                                      takes, as JSON (to the file, or printed): no key, sign-in or other project
   magpie library project apply <file|-> <dir>   give a folder (made a project) what an export has: added to what
