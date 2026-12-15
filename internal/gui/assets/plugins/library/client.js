@@ -2188,6 +2188,20 @@ magpie.plugin("library", (ctx) => {
     b.title = t("How far back it reads");
     return b;
   }
+  const budgetName = (n) => n === -1 ? t("Full transcript") : Math.round(n / 1000) + " KB";
+  function memBudgetPick(d) {
+    const cur = d.budget || 24000;
+    const b = menuButton(budgetName(cur), "lib-distbudget", () => openProtoMenu(b,
+      (d.budgets || [24000, 64000, 128000, 256000, -1]).map((n) => ({
+        v: String(n),
+        name: budgetName(n),
+        literalName: true,
+        note: n === -1 ? "Send the whole read at once" : n === 24000 ? "Default" : "",
+      })),
+      String(cur), (v) => +v !== cur && distChange("memory/distill", { on: d.on, model: d.model || "", budget: +v }), "Max read per pass"));
+    b.title = t("Max read per pass");
+    return b;
+  }
   // Conversations read into memory (internal/memdistill): what the
   // agents' finished sessions say worth keeping waits under To review.
   // Off until switched on; the model is the automatic one or one picked.
@@ -2208,7 +2222,7 @@ magpie.plugin("library", (ctx) => {
     w.append(el("div", "sub" + (err ? " err" : ""), line));
     const acts = el("div", "lib-acts");
     if (d.on) {
-      acts.append(memModelPick(d), ...[memEffortPick(d)].filter(Boolean), memRangePick(d));
+      acts.append(memModelPick(d), ...[memEffortPick(d)].filter(Boolean), memRangePick(d), memBudgetPick(d));
       if (d.canRunHere === false) w.append(el("div", "sub", t("Run by the magpie serving the gateway")));
       else if (!d.running) acts.append(button(t("Read now"), "action lib-distnow", () => distChange("memory/distill/run", {})));
       else if (d.of > 1) acts.append(button(t("Stop"), "action lib-diststop", () => distChange("memory/distill/stop", {})));

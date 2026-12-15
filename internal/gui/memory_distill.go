@@ -37,6 +37,8 @@ type distillView struct {
 	EffortNow string   `json:"effortNow,omitempty"`
 	// Ranges are the ranges, in days, reading can look back (All -1)
 	Ranges []int `json:"ranges"`
+	// Budgets are the per-pass transcript sizes in bytes (Whole -1)
+	Budgets []int `json:"budgets"`
 	// Doing of Of are the run going's progress, 0 of 0 with none
 	Doing int `json:"doing,omitempty"`
 	Of    int `json:"of,omitempty"`
@@ -48,7 +50,7 @@ func readDistill() (*distillView, error) {
 		return nil, err
 	}
 	st.Done, st.Cursors = nil, nil // the marks and cursors are the run's, not the page's
-	v := &distillView{State: st, Auto: distillAuto(), Models: []modelRef{}, Running: memdistill.Running() && !memdistill.Dreaming(), Dreaming: memdistill.Dreaming(), Ranges: memdistill.Ranges}
+	v := &distillView{State: st, Auto: distillAuto(), Models: []modelRef{}, Running: memdistill.Running() && !memdistill.Dreaming(), Dreaming: memdistill.Dreaming(), Ranges: memdistill.Ranges, Budgets: memdistill.Budgets}
 	// a magpie that doesn't serve the gateway can't read or tidy: its
 	// page says which one does instead of offering buttons that fail (#8204)
 	v.CanRunHere = served.Load() != nil
@@ -512,6 +514,7 @@ func memoryDistillRoutes(mux *http.ServeMux) {
 			Model  string  `json:"model"`
 			Effort *string `json:"effort"`
 			Days   *int    `json:"days"`
+			Budget *int    `json:"budget"`
 			Keep   *bool   `json:"keep"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -543,6 +546,12 @@ func memoryDistillRoutes(mux *http.ServeMux) {
 				return
 			}
 			longer = st.Since.Before(was.Since)
+		}
+		if in.Budget != nil {
+			if _, err := memdistill.SetBudget(*in.Budget); err != nil {
+				fail(rw, err)
+				return
+			}
 		}
 		if _, err := memdistill.Set(in.On, in.Model); err != nil {
 			fail(rw, err)

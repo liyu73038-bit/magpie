@@ -67,8 +67,11 @@ const (
 	MinTurns = 2
 	// MaxPerSession caps what one session may propose
 	MaxPerSession = 5
-	// budget is the transcript's size sent, in characters
+	// budget is the default transcript size sent per pass, in bytes
 	budget = 24_000
+	// Whole is State.Budget for sending every part read in one pass without
+	// splitting at budget
+	Whole = -1
 	// keepMarks is how long a read session's mark is kept
 	keepMarks = 30 * 24 * time.Hour
 )
@@ -86,6 +89,10 @@ type State struct {
 	// switched on or the range was picked: 0 is Back, All every
 	// conversation listed (Ranges)
 	Days int `json:"days,omitempty"`
+	// Budget is the max transcript size sent per pass, in bytes: 0 is the
+	// default budget (24_000), Whole (-1) sends the whole read without
+	// splitting (Budgets)
+	Budget int `json:"budget,omitempty"`
 	// Effort is the reasoning level the model is asked at, reading and
 	// tidying, fitted to its own levels as it is sent; "" its default
 	Effort string `json:"effort,omitempty"`
@@ -271,6 +278,21 @@ func change(fn func(*State)) (State, error) {
 // seven first, All last.
 var Ranges = []int{7, 30, 90, 365, All}
 
+// Budgets are the per-pass transcript sizes, in bytes, reading can be set
+// to send: the default 24 KB first, Whole (-1, no chunk split) last.
+var Budgets = []int{budget, 64_000, 128_000, 256_000, Whole}
+
+func budgetOf(n int) int {
+	switch {
+	case n == Whole:
+		return 0 // unlimited per pass
+	case n > 0:
+		return n
+	default:
+		return budget
+	}
+}
+
 // since is the oldest a session read may be when days is picked at t.
 func since(days int, t time.Time) time.Time {
 	switch days {
@@ -328,6 +350,20 @@ func SetEffort(effort string) (State, error) {
 // the default). What waits already stays where it is.
 func SetKeep(on bool) (State, error) {
 	return change(func(s *State) { s.Keep = on })
+}
+
+// SetBudget picks the max transcript size sent per pass: one of Budgets
+// (or 0 for the default budget).
+func SetBudget(n int) (State, error) {
+	if n != 0 && !slices.Contains(Budgets, n) {
+		return State{}, fmt.Errorf("a budget of %v bytes, not %d", Budgets, n)
+	}
+	return change(func(s *State) {
+		if n == budget {
+			n = 0 // default, kept omitted in distill.json as before
+		}
+		s.Budget = n
+	})
 }
 
 // efforts are the levels SetEffort takes (gateway's effortRank).
@@ -605,7 +641,7 @@ func run(ctx context.Context, st State, model, effort string, complete Complete,
 			if sl, err = slice(s, c); err != nil {
 				break
 			}
-			text, turns, used = upTo(sl.fresh)
+			text, turns, used = upToLimit(sl.fresh, budgetOf(st.Budget))
 			if used < len(sl.fresh) {
 				sl.more = true // the rest didn't fit in what is sent
 			}
@@ -1004,6 +1040,10 @@ func sameOrder(a, b string) bool {
 // the Operator's, never the User's (#9006). turns counts the user turns
 // sent, either's.
 func upTo(parts []sessions.Part) (text string, turns, used int) {
+	return upToLimit(parts, budget)
+}
+
+func upToLimit(parts []sessions.Part, limit int) (text string, turns, used int) {
 	var b strings.Builder
 	for i, p := range parts {
 		if p.Kind != "text" || p.Role != "user" && p.Role != "assistant" {
@@ -1021,11 +1061,11 @@ func upTo(parts []sessions.Part) (text string, turns, used int) {
 		if b.Len() > 0 {
 			line = "\n\n" + line
 		}
-		if b.Len()+len(line) > budget {
+		if limit > 0 && b.Len()+len(line) > limit {
 			if b.Len() > 0 {
 				return b.String(), turns, used
 			}
-			line = cutBytes(line[:budget])
+			line = cutBytes(line[:limit])
 		}
 		b.WriteString(line)
 		if p.Role == "user" {
