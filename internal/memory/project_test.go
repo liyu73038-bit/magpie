@@ -1,10 +1,14 @@
 package memory
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 func TestRemoteKey(t *testing.T) {
@@ -47,8 +51,62 @@ func gitInit(t *testing.T, dotGit string) {
 	}
 }
 
+func registerProjects(t *testing.T, dirs ...string) {
+	t.Helper()
+	var projects []map[string]string
+	for _, dir := range dirs {
+		projects = append(projects, map[string]string{"dir": dir})
+	}
+	b, err := json.Marshal(map[string]any{"projects": projects})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(appdir.Config(), "library.json"), "\ufeff"+string(b))
+}
+
+func TestProjectOfRegisteredFolders(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitInit(t, filepath.Join(repo, ".git"))
+	put(t, filepath.Join(repo, ".git", "config"), "[remote \"origin\"]\nurl = https://github.com/org/repo.git\n")
+	child := filepath.Join(repo, "Tools")
+	nested := filepath.Join(child, "site")
+	inner := filepath.Join(child, "clone")
+	gitInit(t, filepath.Join(inner, ".git"))
+	put(t, filepath.Join(inner, ".git", "config"), "[remote \"origin\"]\nurl = git@github.com:org/clone.git\n")
+	plain := filepath.Join(t.TempDir(), "notes")
+	registerProjects(t, repo, child, nested, plain, "", "relative")
+	check := func(dir, root, key string) {
+		t.Helper()
+		p := ProjectOf(dir)
+		if p == nil || p.Key != key || p.Name != filepath.Base(root) || len(p.Roots) != 1 || p.Roots[0] != root {
+			t.Errorf("ProjectOf(%q) = %+v, want root %q, key %q", dir, p, root, key)
+		}
+	}
+	check(repo, repo, "github.com/org/repo")
+	check(filepath.Join(repo, "Tools-old"), repo, "github.com/org/repo")
+	check(child, child, "dir:"+filepath.ToSlash(child))
+	deep := filepath.Join(child, "scripts", "bin")
+	check(deep, child, "dir:"+filepath.ToSlash(child))
+	check(filepath.Join(nested, "src"), nested, "dir:"+filepath.ToSlash(nested))
+	check(filepath.Join(inner, "src"), inner, "github.com/org/clone")
+	check(filepath.Join(plain, "drafts"), plain, "dir:"+filepath.ToSlash(plain))
+	if runtime.GOOS == "windows" {
+		check(strings.ToLower(filepath.ToSlash(deep)), child, "dir:"+filepath.ToSlash(child))
+	} else {
+		check(filepath.Join(repo, "tools"), repo, "github.com/org/repo")
+	}
+
+	// Removing a registration takes effect in the same process.
+	registerProjects(t, repo)
+	check(deep, repo, "github.com/org/repo")
+	put(t, filepath.Join(appdir.Config(), "library.json"), `{"projects":[`)
+	check(deep, repo, "github.com/org/repo")
+}
+
 // A clone, its worktree and a folder deep in either are one project.
 func TestProjectOfIsTheRepository(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	d := t.TempDir()
 	main := filepath.Join(d, "magpie")
 	gitInit(t, filepath.Join(main, ".git"))
@@ -57,6 +115,7 @@ func TestProjectOfIsTheRepository(t *testing.T) {
 	put(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(main, ".git", "worktrees", "memory")+"\n")
 	put(t, filepath.Join(main, ".git", "worktrees", "memory", "HEAD"), "ref: refs/heads/memory\n")
 	put(t, filepath.Join(main, ".git", "worktrees", "memory", "commondir"), "../..\n")
+	registerProjects(t, main, wt)
 	deep := filepath.Join(wt, "internal", "memory")
 	if err := os.MkdirAll(deep, 0o755); err != nil {
 		t.Fatal(err)

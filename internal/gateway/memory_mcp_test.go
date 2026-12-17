@@ -132,6 +132,40 @@ func TestMemoryMCPSharedAcrossAgents(t *testing.T) {
 	}
 }
 
+func TestMemoryMCPRegisteredSubfolder(t *testing.T) {
+	fresh(t)
+	h := lanGuard(New().Handler())
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "repo"), "git@github.com:org/repo.git")
+	child := filepath.Join(repo, "tools")
+	deep := filepath.Join(child, "bin")
+	for _, dir := range []string{deep, settings.Dir()} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib := `{"projects":[{"dir":` + quotedQuery(child) + `}]}`
+	if err := os.WriteFile(filepath.Join(settings.Dir(), "library.json"), []byte(lib), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said, bad := memPost(t, h, memorySaveTool, `{"kind":"fact","text":"The toolchain runs offline"}`, MemoryCwdHeader, deep)
+	if bad || !strings.Contains(said, "dir:"+filepath.ToSlash(child)) {
+		t.Fatalf("save from a subfolder: %s", said)
+	}
+	for _, tc := range []struct {
+		dir, args string
+		want      bool
+	}{
+		{child, `{"scope":"project"}`, true},
+		{repo, `{"scope":"project"}`, false},
+		{repo, `{"scope":"project","project":"./tools"}`, true},
+	} {
+		said, bad := memPost(t, h, memorySearchTool, tc.args, MemoryCwdHeader, tc.dir)
+		if bad || strings.Contains(said, "The toolchain runs offline") != tc.want {
+			t.Errorf("search from %s with %s: %s", tc.dir, tc.args, said)
+		}
+	}
+}
+
 // Behind the hub the server is one process for every agent, started in
 // no project: the call's _meta names the agent's roots and client, and
 // wins over the folder the process runs in.

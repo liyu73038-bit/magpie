@@ -2,27 +2,30 @@ package memory
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// ProjectOf is the project a folder belongs to: the git repository it is
-// in, keyed by its origin remote (host/owner/repo), so every clone and
-// worktree of one repository is one project; a repository with no remote
-// by its main folder; a folder outside any repository by itself. nil for
-// no folder.
+// ProjectOf finds the nearest repository or Library project, falling back
+// to the folder itself. A repository keeps its remote or main checkout
+// key even when registered, so its clones and worktrees still share it.
 func ProjectOf(dir string) *Project {
 	dir = strings.TrimSpace(dir)
 	if dir == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
 	dir = filepath.Clean(dir)
-	root, common := gitRoot(dir)
-	if root == "" {
-		return &Project{Key: "dir:" + filepath.ToSlash(dir), Name: filepath.Base(dir), Roots: []string{dir}}
+	root, common := projectRoot(dir)
+	if common == "" {
+		return &Project{Key: "dir:" + filepath.ToSlash(root), Name: filepath.Base(root), Roots: []string{root}}
 	}
 	if u := originURL(filepath.Join(common, "config")); u != "" {
 		if key := RemoteKey(u); key != "" {
@@ -38,28 +41,56 @@ func ProjectOf(dir string) *Project {
 	return &Project{Key: "dir:" + filepath.ToSlash(main), Name: filepath.Base(main), Roots: []string{root}}
 }
 
-// gitRoot is the folder holding the .git git finds from dir, and the
-// folder that holds its repository's config (provider.GitAt: a linked
-// worktree's common one): "" when dir isn't in a repository. A .git git
-// doesn't take, an empty folder say, is passed over as git passes it
-// over; a .git file that names no repository ends the walk in none, as
-// git stops there. A .git that can't be read ends the walk at its
-// folder, which is taken for the repository with nothing read from it;
-// no repository further up is guessed at.
-func gitRoot(dir string) (root, common string) {
+// Read just the registered folders here: library itself imports memory.
+// A missing or unreadable list leaves the usual git discovery in place.
+func libraryProjectDirs() []string {
+	path := filepath.Join(appdir.Config(), "library.json")
+	dirs, err := filememo.ReadNow("memory project folders", path, func(b []byte) ([]string, error) {
+		var l struct {
+			Projects []struct {
+				Dir string `json:"dir"`
+			} `json:"projects"`
+		}
+		if err := json.Unmarshal(edit.TrimBOM(b), &l); err != nil {
+			return nil, err
+		}
+		var dirs []string
+		for _, p := range l.Projects {
+			if filepath.IsAbs(p.Dir) {
+				dirs = append(dirs, filepath.Clean(p.Dir))
+			}
+		}
+		return dirs, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return dirs
+}
+
+// projectRoot stops before a parent repository can claim a registered
+// subfolder. Only a repository has a common git directory.
+func projectRoot(dir string) (root, common string) {
+	dirs := libraryProjectDirs()
 	for d := dir; ; {
 		p := filepath.Join(d, ".git")
-		switch git, common, err := provider.GitAt(p); {
-		case err != nil:
+		git, common, err := provider.GitAt(p)
+		if err != nil {
+			// An unreadable .git stops discovery here.
 			return d, p
-		case git == "no":
-			return "", ""
-		case git == "yes":
+		}
+		if git == "yes" {
 			return d, common
 		}
+		for _, registered := range dirs {
+			if d == registered || runtime.GOOS == "windows" && strings.EqualFold(d, registered) {
+				return registered, ""
+			}
+		}
 		up := filepath.Dir(d)
-		if up == d {
-			return "", ""
+		if git == "no" || up == d {
+			// A malformed gitfile stops git's walk too.
+			return dir, ""
 		}
 		d = up
 	}

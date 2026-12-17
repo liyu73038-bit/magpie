@@ -55,12 +55,24 @@ A memory is one short text (`MaxText` runes) with:
 
 | Field | Values | Meaning |
 | --- | --- | --- |
-| `scope` | `global`, `project:<key>`, `agent:<id>` | where it holds. A project is the git repository, keyed by its remote (`ProjectOf`, `RemoteKey`), so every clone and worktree shares it. An agent id has no `@wsl:…` suffix. |
+| `scope` | `global`, `project:<key>`, `agent:<id>` | where it holds. The nearest git repository or registered Library folder determines the project (below). An agent id has no `@wsl:…` suffix. |
 | `kind` | profile, preference, rule, reference, fact, procedure, episode | how long it stays true and where it goes in the digest. A field of its own, not a tag. |
 | `tags` | free words (`CleanTags`) | the user's own grouping. |
 | `origin` | user, agent, imported, inferred | who wrote it. An agent's save never changes text the user wrote (`TestUsersMemoryNotChangedByAnAgentsSave`). |
 | `status` | active, candidate, archived, superseded | only active ones are searched by default and digested. Candidates wait under "To review", whose list says agents don't use them until approved for use or a second conversation says the same (`.lib-memreview`). |
 | `pinned` | bool | first in lists and digests. |
+
+[`ProjectOf`](../../internal/memory/project.go) walks up from the caller's
+folder. A git repository keeps its remote key (`RemoteKey`) or the main
+checkout's folder key, even when the Library lists that checkout. A
+folder listed in `library.json` under `projects[].dir` reached before a
+repository gets its own `dir:` key. Its subfolders use that key too,
+unless a closer registration or repository intervenes. On Windows the
+registered spelling is kept across differences in case. With no match
+the caller's folder is its own project. A missing or unreadable list
+leaves git discovery unchanged. Registration changes future lookups
+without moving existing memories (`TestProjectOfRegisteredFolders`,
+`TestMemoryMCPRegisteredSubfolder`, `TestProjectMemoryRegisteredSubfolder`).
 
 Times (`created`, `updated`) are RFC3339 in the zone the memory was saved
 in, with its offset. `memory_search` and the dream's notes show them in the
@@ -953,10 +965,10 @@ names (at its root, or under `env` when `env` holds its keys), else
   the tab's "Decision"), the rest facts. Tags are `claude-mem` and the
   type (`summary` for a summary). It keeps claude-mem's time as created
   and updated.
-- Its project is the repository of the folder its sessions ran in
-  (`sdk_sessions.cwd`, newest first, `memory.ProjectOf`), else the one
-  project magpie knows by that name, else it holds everywhere with the
-  project's name as a tag. `merged_into_project` wins over `project`.
+- `memory.ProjectOf` checks the folders its sessions ran in
+  (`sdk_sessions.cwd`, newest first). If none gives a project, the import
+  uses the one project magpie knows by that name, else the memory holds
+  everywhere with the project's name as a tag. `merged_into_project` wins over `project`.
 - Its id is made from the row (table, project, time) and its text, so the
   same row imported again is the same memory. `memory.Import` adds only
   what isn't here: not an id here or deleted (`removed`), not a text
