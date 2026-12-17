@@ -151,7 +151,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await rows.count(), 2, `${where}: the memories`);
         assert.equal((await v.locator(".lib-intro").first().textContent()).trim(), w("What your agents know about you and your projects. Agents on another computer search it and save to it with Magpie Memory, through the MCP router and a gateway key let use it."), where);
         // nothing here reads the summary: no switch for it, nor its reasons
-        assert.equal(await v.locator(".lib-memdigest, .lib-memwhy").count(), 0, `${where}: the summary's rows`);
+        assert.equal(await v.locator(".lib-memdigest, .lib-memwhy, .lib-memprojects").count(), 0, `${where}: local instructions and projects`);
         const text = await v.textContent();
         for (const gone of [w("In the agents' instructions"), w("No agent is switched on under Instructions"), w("Include reasons in summary"), "Claude Code"]) assert.ok(!text.includes(gone), `${where}: ${gone} is shown`);
         // the server is in the library: not offered again

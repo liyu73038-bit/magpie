@@ -1728,7 +1728,8 @@ magpie.plugin("library", (ctx) => {
   let semPoll = 0;
   let memRank = null;    // {q, status, ids}: the search's ranking by meaning, best first
   let rankT = 0;
-  let memLoading = false;
+  let memLoading = null;
+  let memProjectsOpen;
   let memQ = "";         // the search typed
   let memStatus = "active";
   let memScope = "";     // "" every scope
@@ -1761,15 +1762,19 @@ magpie.plugin("library", (ctx) => {
     if (s.startsWith("agent:")) return t("Only {agent}", { agent: nameOf(s.slice(6)) });
     return s;
   }
-  async function loadMemory() {
-    if (memLoading) return;
-    memLoading = true;
+  async function loadMemory(force = false) {
+    if (memLoading && !force) return;
+    // A read started before a project was added must not hide its new scope.
+    const request = memLoading = Promise.all([api("memory"), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null), api("memory/claudemem").catch(() => null)]);
     try {
-      [mem, dist, sem, cm] = await Promise.all([api("memory"), api("memory/distill").catch(() => null), api("memory/semantic").catch(() => null), api("memory/claudemem").catch(() => null)]);
+      const result = await request;
+      if (memLoading !== request) return;
+      [mem, dist, sem, cm] = result;
     } catch (e) {
+      if (memLoading !== request) return;
       status(e.message, "err");
     }
-    memLoading = false;
+    memLoading = null;
     if (tab === "memory" && mem) render();
     distWatch();
     semWatch();
@@ -1838,6 +1843,57 @@ magpie.plugin("library", (ctx) => {
     if (withAgents) for (const a of chosenOf(shownAgents())) if (!out.includes("agent:" + a.id.split("@")[0])) out.push("agent:" + a.id.split("@")[0]);
     return out;
   }
+  function memoryProjects() {
+    const projects = lib.projects || [];
+    const open = projects.length && (memProjectsOpen ?? projects.length <= 3);
+    const card = el("div", "list lib-list lib-card lib-memprojects");
+    const head = el("div", "row lib-row" + (projects.length ? " click" : "") + (open ? " open" : ""));
+    const who = el("div", "who");
+    who.append(el("div", "name", t("Project memories")), el("div", "sub wraps", mem.digest
+      ? t("Choose which agents receive the project's instructions and memory summary in their project files.")
+      : t("Memory summaries are off. These choices still control project instructions.")));
+    head.append(glyph(GLYPH.folder), who);
+    if (!addingProject) head.append(button("+ " + t("Add a project"), "action lib-memproject-add", () => {
+      addingProject = { dir: "" };
+      memProjectsOpen = true;
+      render();
+    }));
+    if (projects.length) {
+      const toggleProjects = () => { memProjectsOpen = !open; render(); };
+      const chev = button("", "lib-icon chev", toggleProjects);
+      chev.setAttribute("aria-label", t("Project memories"));
+      chev.setAttribute("aria-expanded", String(open));
+      chev.append(svg(CHEV_R, 11, 1.7));
+      head.append(chev);
+      head.onclick = toggleProjects;
+    }
+    card.append(head);
+    if (addingProject) card.append(addProjectCard("memory"));
+    if (!open) return card;
+    const active = new Map(), counts = new Map();
+    for (const m of mem.memories) {
+      if (m.status === "active") active.set(m.scope, (active.get(m.scope) || 0) + 1);
+    }
+    for (const [key, project] of Object.entries(mem.projects || {})) {
+      for (const dir of project?.roots || []) counts.set(dir, active.get("project:" + key) || 0);
+    }
+    for (const p of projects) {
+      const row = el("div", "row lib-row lib-memproject");
+      const w = el("div", "who");
+      const name = el("div", "name", p.name);
+      if (p.missing) name.append(tag(t("Folder is gone"), "warn"));
+      else name.append(tag(t("In use") + " · " + (counts.get(p.dir) || 0)));
+      const src = el("div", "lib-src");
+      src.append(pathLink(p.dir));
+      w.append(name, src);
+      row.append(glyph(GLYPH.folder), w);
+      if (!p.missing) row.append(projectInstrAgents(p).chips);
+      card.append(row);
+      const problem = p.problems?.memory || p.problems?.instructions;
+      if (problem) card.append(el("div", "lib-err", problem));
+    }
+    return card;
+  }
   function renderMemory(body) {
     // with no agent here nothing reads the summary in its instructions: the
     // agents are another computer's, and reach memory through Magpie Memory
@@ -1898,6 +1954,7 @@ magpie.plugin("library", (ctx) => {
       body.append(more);
     }
 
+    if (here) body.append(memoryProjects());
     const all = mem.memories;
     const counts = {};
     for (const m of all) {
@@ -10570,6 +10627,13 @@ magpie.plugin("library", (ctx) => {
         take(await api("library/projects/add", { dir }));
         addingProject = null;
         const p = lib.projects.find((x) => !was.has(x.dir));
+        if (kind === "memory") {
+          memProjectsOpen = true;
+          status(t("{name} added", { name: p?.name || dir }), "ok");
+          render();
+          await loadMemory(true);
+          return;
+        }
         if (p) openProjects.add(p.dir);
         status(kind === "instructions" ? t("{name} added — write its instructions", { name: p?.name || dir }) : kind === "plugins" ? t("{name} added — pick the plugins it gets", { name: p?.name || dir }) : kind === "subagents" ? t("{name} added — pick the subagents it gets", { name: p?.name || dir }) : kind === "mcp" ? t("{name} added — pick the servers it gets", { name: p?.name || dir }) : t("{name} added — pick the skills it gets", { name: p?.name || dir }), "ok");
       } catch (e) {
@@ -11125,6 +11189,21 @@ magpie.plugin("library", (ctx) => {
     return (on.length ? on : chosenOf(all)).map((a) => a.id);
   }
 
+  // The Memory and Instructions tabs select the same project files.
+  // Send only the agent selection, never the text or per-agent additions.
+  function projectInstrAgents(p) {
+    const all = shownAgents().filter((a) => a.projectInstructions);
+    const on = p.instrAgents || [];
+    // an agent reading the same file as one that has them has them too
+    const via = (a) => { const o = on.find((id) => agentOf(id)?.projectInstructions === a.projectInstructions); return o ? nameOf(o) : ""; };
+    const say = (next) => next.length
+      ? t("{name}'s instructions are in its files for {agents}", { name: p.name, agents: next.map(nameOf).join(", ") })
+      : t("{name}'s instructions are taken out of its files", { name: p.name });
+    const files = p.instrFiles?.length ? p.instrFiles : [...new Set(all.filter((a) => on.includes(a.id)).map((a) => a.projectInstructions))];
+    const chips = agentChips(all, on, projectChange("projects/instructions", p.dir, "", say), { via });
+    return { chips, files };
+  }
+
   // The project's card, open on the Instructions tab: its own text, saved
   // with the page's Save, and the chips of the agents whose project file
   // it is written into.
@@ -11150,18 +11229,11 @@ magpie.plugin("library", (ctx) => {
     ta.onkeydown = (e) => { e.stopPropagation(); if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); saveInstructions(); } };
     autosize(ta, 110);
     det.append(ta);
-    const all = shownAgents().filter((a) => a.projectInstructions);
-    const on = (p.instrAgents || []).filter((id) => all.some((a) => a.id === id));
-    // an agent reading the same file as one that has them has them too
-    const via = (a) => { const o = on.find((id) => agentOf(id)?.projectInstructions === a.projectInstructions); return o ? nameOf(o) : ""; };
-    const say = (next) => next.length
-      ? t("{name}'s instructions are in its files for {agents}", { name: p.name, agents: next.map(nameOf).join(", ") })
-      : t("{name}'s instructions are taken out of its files", { name: p.name });
+    const { chips, files } = projectInstrAgents(p);
     const row = el("div", "row lib-row lib-projskill lib-projinstr-agents");
     const w = el("div", "who");
-    const files = p.instrFiles?.length ? p.instrFiles : [...new Set(all.filter((a) => on.includes(a.id)).map((a) => a.projectInstructions))];
     w.append(el("div", "sub", files.join(", ")));
-    row.append(w, agentChips(all, on, projectChange("projects/instructions", p.dir, "", say), { via }));
+    row.append(w, chips);
     det.append(row);
     det.onclick = (e) => e.stopPropagation();
     card.append(det);

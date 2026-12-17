@@ -4,12 +4,176 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/memory"
+	"github.com/yetone/magpie/internal/settings"
 )
+
+func TestMemoryRegisteredProjects(t *testing.T) {
+	h := sandboxHome(t)
+	repo := filepath.Join(h, "repo")
+	child := filepath.Join(repo, "vps相关")
+	other := filepath.Join(repo, "notes")
+	for _, dir := range []string{settings.Dir(), filepath.Join(repo, ".git", "objects"), filepath.Join(repo, ".git", "refs"), child, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib := library.Library{Projects: []*library.Project{{Dir: child}, {Dir: other}, {Dir: filepath.Join(repo, "missing")}}}
+	b, err := json.Marshal(lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings.Dir(), "library.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := func(d string) string { return "dir:" + filepath.ToSlash(d) }
+	check := func(ps map[string]*memory.Project, dir string) {
+		t.Helper()
+		p := ps[key(dir)]
+		if p == nil || p.Key != key(dir) || p.Name != filepath.Base(dir) || !slices.Equal(p.Roots, []string{dir}) {
+			t.Fatalf("project for %s = %+v", dir, p)
+		}
+	}
+	v, err := readMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Memories) != 0 || len(v.Projects) != 2 {
+		t.Fatalf("empty library: %+v", v)
+	}
+	check(v.Projects, child)
+	check(v.Projects, other)
+	meta := filepath.Join(memory.Dir(), "meta.json")
+	if _, err := os.Stat(meta); !os.IsNotExist(err) {
+		t.Fatalf("opening Memory wrote metadata: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	memoryRoutes(mux)
+	post := func(body map[string]string, want int) {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/memory", strings.NewReader(string(b))))
+		if rec.Code != want {
+			t.Fatalf("save: %d %s", rec.Code, rec.Body)
+		}
+	}
+	stored := func() map[string]*memory.Project {
+		t.Helper()
+		b, err := os.ReadFile(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data struct{ Projects map[string]*memory.Project }
+		if err := json.Unmarshal(b, &data); err != nil {
+			t.Fatal(err)
+		}
+		return data.Projects
+	}
+	text := "Check the proxy configuration."
+	m, _, err := memory.Save(memory.Input{Text: &text}, memory.FromUser, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := "project:" + key(child)
+	post(map[string]string{"id": m.ID, "scope": scope, "text": ""}, http.StatusBadRequest)
+	if len(stored()) != 0 {
+		t.Fatal("a rejected edit registered its destination")
+	}
+	post(map[string]string{"id": m.ID, "scope": scope}, http.StatusOK)
+	if got, err := memory.Get(m.ID); err != nil || got.Scope != scope || got.Text != text {
+		t.Fatalf("moved memory: %+v, %v", got, err)
+	}
+	ps := stored()
+	check(ps, child)
+	if len(ps) != 1 {
+		t.Fatalf("saving one project registered others: %v", ps)
+	}
+	post(map[string]string{"text": "Keep drafts here.", "scope": "project:" + key(other)}, http.StatusOK)
+	check(stored(), other)
+}
+
+func TestMemoryProjectPickerPreservesSavedProject(t *testing.T) {
+	h := sandboxHome(t)
+	dir := filepath.Join(h, "notes")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.AddProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	p := memory.ProjectOf(dir)
+	p.Name, p.Roots = "My notes", []string{filepath.Join(h, "old")}
+	if err := memory.NoteProject(p); err != nil {
+		t.Fatal(err)
+	}
+	v, err := readMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Projects[p.Key]; got == nil || got.Name != p.Name || !slices.Equal(got.Roots, []string{p.Roots[0], dir}) {
+		t.Fatalf("picker: %+v", got)
+	}
+	_, saved, err := memory.All()
+	if err != nil || saved[p.Key] == nil || !slices.Equal(saved[p.Key].Roots, p.Roots) {
+		t.Fatalf("the picker changed the cached project: %+v, %v", saved[p.Key], err)
+	}
+}
+
+func TestMemoryProjectAgentsKeepInstructions(t *testing.T) {
+	dir := filepath.Join(sandboxHome(t), "work")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.AddProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	shared := "Check the build."
+	if _, err := library.ProjectInstructions(dir, library.ProjectInstr{Text: &shared}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	libraryRoutes(mux, nil)
+	for _, agents := range [][]string{{"claude", "codex"}, {}} {
+		b, err := json.Marshal(map[string]any{"dir": dir, "agents": agents})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/library/projects/instructions", strings.NewReader(string(b))))
+		var v library.View
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil || len(v.Projects) != 1 {
+			t.Fatalf("switch agents: %d %s", rec.Code, rec.Body)
+		}
+		got := v.Projects[0]
+		if got.Instr != shared || !slices.Equal(got.InstrAgents, agents) {
+			t.Fatalf("instructions after switching: %+v", got)
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if len(agents) == 0 && os.IsNotExist(err) {
+				continue
+			}
+			if err != nil || len(agents) == 0 || !strings.Contains(string(b), shared) {
+				t.Errorf("%s with %v: %q, %v", name, agents, b, err)
+			}
+		}
+	}
+}
 
 // The Memory tab's Select acts on the memories picked at once
 // (RealZeroP27 on X): /api/memory/status keeps the ones to review and

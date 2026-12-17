@@ -1317,7 +1317,8 @@ body.window .lib-list .lib-row { --lib-indent: 38px; }
 @media (prefers-reduced-motion: reduce) { .lib-memstats .ms-tile:active { transform: none; } }
 
 /* Memory: the digest switch, a search with its filters, and the memories */
-.lib-memcard { margin-bottom: 12px; }
+.lib-memcard, .lib-memprojects { margin-bottom: 12px; }
+.lib-memprojects > .row { flex-wrap: nowrap; }
 .lib-membar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 2px 8px; }
 .lib-membar .lib-memq { flex: 1 1 180px; min-width: 0; max-width: 320px; height: 28px; }
 .lib-membar .lib-menu { height: 28px; max-width: 220px; color: var(--fg); }

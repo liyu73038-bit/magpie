@@ -18,7 +18,7 @@ const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/mem";
 const library = {
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
-  agents: [{ id: "codex", name: "Codex", icon: "", instructions: `${HOME}/.codex/AGENTS.md` }],
+  agents: [{ id: "codex", name: "Codex", icon: "", instructions: `${HOME}/.codex/AGENTS.md`, projectInstructions: "AGENTS.md" }],
   instructions: { shared: "", sets: [{ id: "default", name: "", on: true, text: "" }], agents: [] },
   foundServers: [], projects: [], foundSkills: [], skills: [], servers: [],
 };
@@ -36,13 +36,27 @@ function memories() {
 }
 
 function server(lang, state, sent) {
+  const lib = { ...library, projects: [] };
   return async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light" } } });
     if (url.pathname === "/api/plugins") return route.fulfill({ json: { plugins: [] } });
-    if (url.pathname === "/api/library") return route.fulfill({ json: library });
+    if (url.pathname === "/api/library") return route.fulfill({ json: lib });
+    if (url.pathname === "/api/library/projects/add") {
+      const { dir } = route.request().postDataJSON();
+      const name = path.basename(dir), key = "dir:" + dir;
+      lib.projects.push({ dir, name, instrAgents: [] });
+      state.projects[key] = { key, name, roots: [dir] };
+      return route.fulfill({ json: lib });
+    }
+    if (url.pathname === "/api/library/projects/instructions") {
+      const body = route.request().postDataJSON();
+      sent.push({ path: url.pathname, body });
+      lib.projects.find((p) => p.dir === body.dir).instrAgents = body.agents;
+      return route.fulfill({ json: lib });
+    }
     if (url.pathname.startsWith("/api/memory/distill")) return route.fulfill({ json: { on: false, model: "", auto: "", running: false, models: [] } });
     if (url.pathname.startsWith("/api/memory")) {
       if (route.request().method() === "POST") {
@@ -104,19 +118,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // narrow, the form is under the fold: a reader's wheel brings it up,
         // as the view puts back a scroll it didn't ask for (Playwright's own)
         // (narrow, the tab bar covers the bottom 70px)
-        const reach = async (i) => {
+        const reach = async (selector, i = 0) => {
           const bottom = 860 - (width < 600 ? 70 : 0);
-          const b = await page.locator(`${view} .lib-memdetail .lib-mempick`).nth(i).boundingBox();
+          const b = await page.locator(selector).nth(i).boundingBox();
           if (b.y >= 0 && b.y + b.height <= bottom) return;
           await page.mouse.move(width / 2, 400);
           await page.mouse.wheel(0, b.y - 400);
-          await page.waitForFunction(([i, bottom]) => {
-            const r = document.querySelectorAll("#view-library .lib-memdetail .lib-mempick")[i].getBoundingClientRect();
+          await page.waitForFunction(([selector, i, bottom]) => {
+            const r = document.querySelectorAll(selector)[i].getBoundingClientRect();
             return r.top >= 0 && r.bottom <= bottom;
-          }, [i, bottom]);
+          }, [selector, i, bottom]);
         };
-        const pickKind = async (name) => { await reach(0); await kindPick.click(); await item(name).click(); };
-        const pickScope = async (name) => { await reach(1); await scopePick.click(); await item(name).click(); };
+        const picks = view + " .lib-memdetail .lib-mempick";
+        const pickKind = async (name) => { await reach(picks); await kindPick.click(); await item(name).click(); };
+        const pickScope = async (name) => { await reach(picks, 1); await scopePick.click(); await item(name).click(); };
+        const filter = async () => {
+          const selector = view + " .lib-memscope";
+          await reach(selector);
+          await page.locator(selector).click();
+        };
         const add = async () => {
           await page.locator(`${view} .lib-memadd`).click();
           await page.locator(`${view} textarea[data-lib="mem:new"]`).waitFor();
@@ -134,7 +154,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
 
         // narrowed to the project: a preference still holds everywhere
-        await page.locator(`${view} .lib-memscope`).click();
+        await filter();
         await item("magpie").click();
         await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 1);
         await add();
@@ -175,12 +195,44 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual([e.id, e.kind, e.scope], ["m1", "preference", "project:p1"]);
 
         // narrowed to none: no project to hold in, so a fact holds everywhere
-        await page.locator(`${view} .lib-memscope`).click();
+        await filter();
         await page.locator(".proto-menu .pm-item").first().click();
         await add();
         await pickKind(w.fact);
         assert.equal(await scopePick.textContent(), w.everywhere);
         assert.deepEqual(await remember("Ships on Tuesdays"), ["fact", "global"]);
+
+        // A folder added on Memory is available to the editor straight
+        // away, but not to the filter until a memory is kept there.
+        const dir = HOME + "/magpie/tools";
+        const projects = page.locator(view + " .lib-memprojects");
+        await projects.locator(".lib-memproject-add").click();
+        await projects.locator('input[data-lib="project"]').fill(dir);
+        await projects.locator(".lib-find .action").click();
+        const chip = projects.locator('.lib-memproject .lib-ag[data-agent="codex"]');
+        const count = projects.locator(".lib-memproject .lib-tag");
+        assert.match(await count.textContent(), /· 0$/);
+        await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/library/projects/instructions")), chip.click()]);
+        await page.waitForFunction(() => document.querySelector('.lib-memproject .lib-ag.on[data-agent="codex"]'));
+        assert.equal(sent.at(-1).path, "/api/library/projects/instructions");
+        assert.deepEqual(sent.at(-1).body, { dir, name: "", agents: ["codex"] });
+        await filter();
+        await item("magpie").waitFor();
+        assert.equal(await item("tools").count(), 0);
+        await page.keyboard.press("Escape");
+        await rows.filter({ hasText: "Use pnpm" }).click();
+        await pickScope("tools");
+        await page.locator(view + " .lib-memdetail .primary").click();
+        await page.waitForFunction(() => !document.querySelector("#view-library .lib-memdetail"));
+        assert.equal(sent.at(-1).body.scope, "project:dir:" + dir);
+        await add();
+        await pickScope("tools");
+        assert.deepEqual(await remember("Scripts live here"), ["preference", "project:dir:" + dir]);
+        assert.match(await count.textContent(), /· 2$/);
+        await projects.locator(".chev").click();
+        assert.equal(await projects.locator(".lib-memproject").count(), 0);
+        await projects.locator(".chev").click();
+        assert.equal(await chip.getAttribute("aria-pressed"), "true");
 
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "the page scrolls sideways");
         await ctx.close();

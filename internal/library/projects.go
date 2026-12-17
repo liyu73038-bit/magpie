@@ -840,3 +840,18 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 	}
 	return out
 }
+// MemoryProjectDirs lists the Library's present project folders without
+// scanning the agents, skills or other resources in a full Library view.
+func MemoryProjectDirs() ([]string, error) {
+	l, err := readSaved()
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, p := range l.Projects {
+		if fi, err := os.Stat(p.Dir); err == nil && fi.IsDir() {
+			dirs = append(dirs, p.Dir)
+		}
+	}
+	return dirs, nil
+}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/memory"
@@ -26,6 +28,35 @@ type memoryView struct {
 	GlobalKinds []string `json:"globalKinds"`
 }
 
+// Include empty Library projects in the picker. All copies the map but
+// shares its values with the memory cache, so only change private copies.
+func includeMemoryProjects(ps map[string]*memory.Project) error {
+	dirs, err := library.MemoryProjectDirs()
+	if err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		p := memory.ProjectOf(dir)
+		if p == nil {
+			continue
+		}
+		if old := ps[p.Key]; old != nil {
+			if old.Name != "" {
+				p.Name = old.Name
+			}
+			roots := slices.Clone(old.Roots)
+			for _, root := range p.Roots {
+				if !slices.Contains(roots, root) {
+					roots = append(roots, root)
+				}
+			}
+			p.Roots = roots
+		}
+		ps[p.Key] = p
+	}
+	return nil
+}
+
 func readMemory() (*memoryView, error) {
 	ms, ps, err := memory.All()
 	if err != nil {
@@ -42,8 +73,8 @@ func readMemory() (*memoryView, error) {
 	if ms == nil {
 		ms = []*memory.Memory{}
 	}
-	if ps == nil {
-		ps = map[string]*memory.Project{}
+	if err := includeMemoryProjects(ps); err != nil {
+		return nil, err
 	}
 	sg, err := memory.Suggest()
 	if err != nil {
@@ -113,11 +144,22 @@ func memoryRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
+		var proj *memory.Project
+		if in.Scope != nil {
+			if key, ok := strings.CutPrefix(strings.TrimSpace(*in.Scope), "project:"); ok {
+				ps := make(map[string]*memory.Project)
+				if err := includeMemoryProjects(ps); err != nil {
+					fail(rw, err)
+					return
+				}
+				proj = ps[key]
+			}
+		}
 		var err error
 		if in.ID != "" {
-			_, err = memory.Edit(in.ID, in.Input, true)
+			_, err = memory.EditWithProject(in.ID, in.Input, true, proj)
 		} else {
-			_, _, err = memory.Save(in.Input, memory.FromUser, nil, nil)
+			_, _, err = memory.Save(in.Input, memory.FromUser, nil, proj)
 		}
 		if err != nil {
 			fail(rw, err)

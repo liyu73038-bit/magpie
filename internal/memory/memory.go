@@ -639,6 +639,12 @@ func NoteProject(p *Project) error {
 // Edit changes the memory with id. An edit by the user (byUser) makes it
 // the user's: what is distilled or saved later never changes it.
 func Edit(id string, in Input, byUser bool) (*Memory, error) {
+	return EditWithProject(id, in, byUser, nil)
+}
+
+// EditWithProject records the destination of a move in the same change
+// as the memory, including a project's first memory.
+func EditWithProject(id string, in Input, byUser bool, proj *Project) (*Memory, error) {
 	var out *Memory
 	err := change(func(f *file) error {
 		m := find(f, id)
@@ -646,7 +652,13 @@ func Edit(id string, in Input, byUser bool) (*Memory, error) {
 			return ErrNotFound
 		}
 		out = m
-		return editIn(f, m, in, byUser)
+		if err := editIn(f, m, in, byUser); err != nil {
+			return err
+		}
+		if proj != nil && proj.Key != "" && m.Scope == ScopeOf(proj) {
+			notePro(f, proj)
+		}
+		return nil
 	})
 	return out, err
 }
